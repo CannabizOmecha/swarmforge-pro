@@ -30,7 +30,7 @@ def test_bad_rate_limit_fails_closed(value):
         load_settings({"SWARMFORGE_RATE_LIMIT_PER_MINUTE": value})
 
 
-@pytest.mark.parametrize("origin", ["*", "http://evil.example"])
+@pytest.mark.parametrize("origin", ["*", "http://evil.example", "http://localhost.evil", "https://example.com/path", "https://user:pass@example.com"])
 def test_unsafe_origins_rejected(origin):
     with pytest.raises(ConfigError, match="ALLOWED_ORIGINS"):
         load_settings({"SWARMFORGE_ALLOWED_ORIGINS": origin})
