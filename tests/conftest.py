@@ -43,6 +43,9 @@ class SyncASGIClient:
     def post(self, url: str, **kwargs):
         return self.request("POST", url, **kwargs)
 
+    def head(self, url: str, **kwargs):
+        return self.request("HEAD", url, **kwargs)
+
 
 def make_client(**env: str) -> SyncASGIClient:
     base = {"SWARMFORGE_ENVIRONMENT": "test"}

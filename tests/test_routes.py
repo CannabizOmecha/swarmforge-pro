@@ -137,13 +137,12 @@ def test_validation_errors_do_not_echo_input(keyed_client):
 
 
 def test_docs_off_by_default_in_production():
-    from fastapi.testclient import TestClient
-
     from swarmforge.app import create_app
     from swarmforge.config import load_settings
+    from tests.conftest import SyncASGIClient
 
-    prod = TestClient(create_app(load_settings({})))
+    prod = SyncASGIClient(create_app(load_settings({})))
     assert prod.get("/docs").status_code == 404
     assert make_client().get("/docs").status_code == 200  # test environment
-    forced = TestClient(create_app(load_settings({"SWARMFORGE_ENABLE_DOCS": "true"})))
+    forced = SyncASGIClient(create_app(load_settings({"SWARMFORGE_ENABLE_DOCS": "true"})))
     assert forced.get("/docs").status_code == 200
