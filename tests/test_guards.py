@@ -14,7 +14,7 @@ def test_security_headers_on_every_response(client):
         assert h["x-frame-options"] == "DENY"
         assert "default-src 'self'" in h["content-security-policy"]
         assert "frame-ancestors 'none'" in h["content-security-policy"]
-        assert h["strict-transport-security"].startswith("max-age=")
+        assert "strict-transport-security" not in h  # HTTP must not advertise HSTS
         assert h["x-request-id"]
 
 
@@ -45,7 +45,7 @@ def test_health_checks_are_never_rate_limited():
 
 
 def test_global_limit_applies_across_clients():
-    c = make_client(rate_limit_per_minute="100", global_rate_limit_per_minute="2")
+    c = make_client(rate_limit_per_minute="100", global_rate_limit_per_minute="2", trusted_proxy_hops="1")
     codes = [c.get("/", headers={"X-Forwarded-For": f"10.0.0.{i}"}).status_code for i in range(3)]
     assert codes == [200, 200, 429]
 
@@ -86,10 +86,24 @@ def test_unhandled_error_hides_internals(caplog):
     assert r.headers["x-content-type-options"] == "nosniff"
 
 
-def test_client_key_uses_last_forwarded_hop():
+def test_client_key_ignores_untrusted_forwarded_headers():
     scope = {"headers": [(b"x-forwarded-for", b"1.1.1.1, 2.2.2.2")], "client": ("9.9.9.9", 1)}
-    assert client_key(scope) == "2.2.2.2"
-    assert client_key({"headers": [], "client": ("9.9.9.9", 1)}) == "9.9.9.9"
+    assert client_key(scope) == "9.9.9.9"
+
+
+def test_client_key_uses_only_configured_and_validated_proxy_chain():
+    scope = {"headers": [(b"x-forwarded-for", b"1.1.1.1, 2.2.2.2")], "client": ("9.9.9.9", 1)}
+    assert client_key(scope, trusted_proxy_hops=1) == "2.2.2.2"
+    assert client_key(scope, trusted_proxy_hops=2) == "1.1.1.1"
+    bad = {"headers": [(b"x-forwarded-for", b"attacker-value")], "client": ("9.9.9.9", 1)}
+    assert client_key(bad, trusted_proxy_hops=1) == "9.9.9.9"
+
+
+def test_hsts_only_sent_for_secure_transport(client):
+    from fastapi.testclient import TestClient
+    secure = TestClient(client.app, base_url="https://testserver")
+    assert "strict-transport-security" in secure.get("/").headers
+    assert "strict-transport-security" not in client.get("/").headers
 
 
 def test_token_bucket_refills_over_time():
