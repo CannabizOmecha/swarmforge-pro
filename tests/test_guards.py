@@ -60,7 +60,7 @@ def test_oversized_body_rejected_by_header():
 def test_oversized_streamed_body_rejected():
     c = make_client(max_body_bytes="1024", api_key="k" * 40)
 
-    def chunks():
+    async def chunks():
         for _ in range(4):
             yield b"x" * 600
 
@@ -100,8 +100,8 @@ def test_client_key_uses_only_configured_and_validated_proxy_chain():
 
 
 def test_hsts_only_sent_for_secure_transport(client):
-    from fastapi.testclient import TestClient
-    secure = TestClient(client.app, base_url="https://testserver")
+    from tests.conftest import SyncASGIClient
+    secure = SyncASGIClient(client.app, base_url="https://testserver")
     assert "strict-transport-security" in secure.get("/").headers
     assert "strict-transport-security" not in client.get("/").headers
 
