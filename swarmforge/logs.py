@@ -8,6 +8,7 @@ import sys
 from datetime import datetime, timezone
 
 _RESERVED = set(vars(logging.LogRecord("", 0, "", 0, "", None, None)).keys()) | {"message"}
+_SAFE_EXTRA_FIELDS = {"request_id", "method", "path", "status", "duration_ms", "setting"}
 
 
 class JsonFormatter(logging.Formatter):
@@ -18,11 +19,15 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "msg": record.getMessage(),
         }
-        for key, value in vars(record).items():
-            if key not in _RESERVED and not key.startswith("_"):
-                payload[key] = value
-        if record.exc_info:
-            payload["exc"] = self.formatException(record.exc_info)
+        # Allowlist structured fields: arbitrary extras can accidentally carry
+        # credentials, request bodies, customer data, or provider responses.
+        for key in _SAFE_EXTRA_FIELDS:
+            if hasattr(record, key):
+                value = getattr(record, key)
+                if isinstance(value, (str, int, float, bool)) or value is None:
+                    payload[key] = value
+        if record.exc_info and record.exc_info[0]:
+            payload["exception_type"] = record.exc_info[0].__name__
         return json.dumps(payload, default=str)
 
 
