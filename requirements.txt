@@ -1,2 +1,5 @@
-fastapi 
-uvicorn[standard] 
+# Runtime dependencies, pinned to the versions the test suite ran against.
+fastapi==0.168.0
+starlette==1.10.0
+pydantic==2.14.4
+uvicorn[standard]==0.56.0
