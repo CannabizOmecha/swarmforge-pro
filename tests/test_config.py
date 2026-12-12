@@ -50,3 +50,14 @@ def test_unknown_settings_are_reported_not_fatal():
     env = {"SWARMFORGE_RATE_LIMT_PER_MINUTE": "5"}
     assert unknown_settings(env) == ["SWARMFORGE_RATE_LIMT_PER_MINUTE"]
     load_settings(env)  # does not raise
+
+
+
+def test_trusted_proxy_hops_default_to_zero():
+    assert load_settings({}).trusted_proxy_hops == 0
+
+
+@pytest.mark.parametrize("value", ["-1", "6", "999"])
+def test_invalid_trusted_proxy_hops_are_rejected(value):
+    with pytest.raises(ConfigError, match="TRUSTED_PROXY_HOPS"):
+        load_settings({"SWARMFORGE_TRUSTED_PROXY_HOPS": value})
