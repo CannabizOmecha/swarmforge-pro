@@ -30,6 +30,7 @@ All errors share one shape:
 | `SWARMFORGE_LOG_LEVEL` | `INFO` | JSON logs, one line per request |
 | `SWARMFORGE_RATE_LIMIT_PER_MINUTE` | `60` | Per client |
 | `SWARMFORGE_GLOBAL_RATE_LIMIT_PER_MINUTE` | `600` | Whole instance |
+| `SWARMFORGE_TRUSTED_PROXY_HOPS` | `0` | Trust forwarded client IP/protocol headers only when the exact proxy chain is known; zero ignores them |
 | `SWARMFORGE_MAX_BODY_BYTES` | `65536` | Larger bodies get 413 |
 | `SWARMFORGE_ALLOWED_ORIGINS` | empty | Comma list of https origins for browser calls from other sites |
 | `SWARMFORGE_ENABLE_DOCS` | `true` | |
@@ -44,7 +45,10 @@ An invalid value stops the app at startup instead of running with a guess.
 - Request body size limit, including streamed bodies.
 - Security headers and a strict Content-Security-Policy on every response.
 - Request IDs on every response and log line.
-- Unhandled errors return a plain 500 with no internals; details go to the log.
+- HSTS is emitted only on HTTPS (or HTTPS asserted through an explicitly trusted proxy).
+- Forwarded client-IP headers are ignored unless trusted proxy hops are explicitly configured; malformed addresses fall back to the socket peer.
+- Structured logs use an allowlist of fields and omit exception messages to reduce accidental secret/PII leakage.
+- Unhandled errors return a plain 500 with no internals; exception type is logged without exception text.
 - Pinned dependencies, pinned Python (`.python-version`), CI that runs the tests
   and boots the server with Render's start command.
 
