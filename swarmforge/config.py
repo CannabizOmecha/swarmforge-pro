@@ -33,6 +33,10 @@ class Settings(BaseModel):
     rate_limit_per_minute: int = Field(default=60, ge=1, le=10_000)
     global_rate_limit_per_minute: int = Field(default=600, ge=1, le=100_000)
 
+    # Number of trusted reverse-proxy hops allowed to supply X-Forwarded-For.
+    # Zero ignores forwarded headers entirely; configure only for a known proxy.
+    trusted_proxy_hops: int = Field(default=0, ge=0, le=5)
+
     # Largest request body accepted, in bytes.
     max_body_bytes: int = Field(default=65_536, ge=1_024, le=10_485_760)
 
