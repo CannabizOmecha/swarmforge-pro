@@ -11,8 +11,8 @@ In order, it:
 
 from __future__ import annotations
 
-import json
 import ipaddress
+import json
 import logging
 import math
 import re
@@ -128,7 +128,7 @@ class GuardMiddleware:
                             if k.lower() not in {h for h, _ in SECURITY_HEADERS}
                             and k.lower() not in (b"x-request-id", b"content-security-policy")]
                 security = SECURITY_HEADERS + (
-                    [(b"strict-transport-security", b"max-age=31536000; includeSubDomains")]
+                    [(b"strict-transport-security", b"max-age=31536000")]
                     if secure_transport else []
                 )
                 message["headers"] = existing + security + [
