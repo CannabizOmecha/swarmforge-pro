@@ -12,6 +12,7 @@ In order, it:
 from __future__ import annotations
 
 import json
+import ipaddress
 import logging
 import math
 import re
@@ -38,7 +39,6 @@ SECURITY_HEADERS: list[tuple[bytes, bytes]] = [
     (b"referrer-policy", b"no-referrer"),
     (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
     (b"cross-origin-opener-policy", b"same-origin"),
-    (b"strict-transport-security", b"max-age=31536000; includeSubDomains"),
 ]
 # Strict CSP for the app's own pages. The interactive /docs page loads its
 # assets from a CDN, so it gets a slightly wider policy.
@@ -53,19 +53,27 @@ CSP_DOCS = (
 )
 
 
-def client_key(scope: Scope) -> str:
-    """Best-effort client identity for rate limiting.
+def client_key(scope: Scope, trusted_proxy_hops: int = 0) -> str:
+    """Use the socket peer unless a known reverse-proxy chain is configured.
 
-    Render's proxy appends the address it saw to X-Forwarded-For, so the last
-    entry is the one a client cannot forge. Falls back to the socket peer.
+    Forwarded headers are untrusted by default. When trust is configured,
+    select the client address at the trusted boundary and validate it.
     """
-    for name, value in scope.get("headers", []):
-        if name == b"x-forwarded-for":
-            parts = [p.strip() for p in value.decode("latin-1").split(",") if p.strip()]
-            if parts:
-                return parts[-1]
     client = scope.get("client")
-    return client[0] if client else "unknown"
+    fallback = str(client[0]) if client else "unknown"
+    if trusted_proxy_hops < 1:
+        return fallback
+    forwarded = next((v for k, v in scope.get("headers", []) if k == b"x-forwarded-for"), None)
+    if not forwarded:
+        return fallback
+    parts = [p.strip() for p in forwarded.decode("latin-1").split(",") if p.strip()]
+    index = len(parts) - trusted_proxy_hops
+    if index < 0:
+        return fallback
+    try:
+        return str(ipaddress.ip_address(parts[index]))
+    except ValueError:
+        return fallback
 
 
 def error_body(status: int, code: str, message: str, request_id: str) -> bytes:
@@ -82,11 +90,13 @@ class GuardMiddleware:
         per_client: TokenBucketLimiter,
         global_limiter: TokenBucketLimiter,
         max_body_bytes: int,
+        trusted_proxy_hops: int = 0,
     ) -> None:
         self.app = app
         self.per_client = per_client
         self.global_limiter = global_limiter
         self.max_body_bytes = max_body_bytes
+        self.trusted_proxy_hops = trusted_proxy_hops
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -101,6 +111,10 @@ class GuardMiddleware:
         scope.setdefault("state", {})["request_id"] = request_id
         status_holder = {"status": 500, "started": False}
         csp = CSP_DOCS if path in ("/docs", "/redoc") else CSP_DEFAULT
+        forwarded_proto = next((v for k, v in scope.get("headers", []) if k == b"x-forwarded-proto"), b"")
+        secure_transport = scope.get("scheme") == "https" or (
+            self.trusted_proxy_hops > 0 and forwarded_proto.split(b",")[-1].strip().lower() == b"https"
+        )
 
         guard_responded = False
 
@@ -113,7 +127,11 @@ class GuardMiddleware:
                 existing = [(k, v) for k, v in message.get("headers", [])
                             if k.lower() not in {h for h, _ in SECURITY_HEADERS}
                             and k.lower() not in (b"x-request-id", b"content-security-policy")]
-                message["headers"] = existing + SECURITY_HEADERS + [
+                security = SECURITY_HEADERS + (
+                    [(b"strict-transport-security", b"max-age=31536000; includeSubDomains")]
+                    if secure_transport else []
+                )
+                message["headers"] = existing + security + [
                     (b"content-security-policy", csp),
                     (b"x-request-id", request_id.encode()),
                 ]
@@ -132,7 +150,7 @@ class GuardMiddleware:
         try:
             # 2. Rate limits (health checks are exempt so Render never sees a false failure).
             if path not in _EXEMPT_FROM_RATE_LIMIT:
-                ok, wait = self.per_client.allow(client_key(scope))
+                ok, wait = self.per_client.allow(client_key(scope, self.trusted_proxy_hops))
                 if ok:
                     ok, wait = self.global_limiter.allow("*")
                 if not ok:
