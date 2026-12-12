@@ -98,10 +98,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        codes = {404: "not_found", 405: "method_not_allowed"}
-        message = "Not found." if exc.status_code == 404 else str(exc.detail)
-        return _error(request, exc.status_code, codes.get(exc.status_code, "http_error"),
-                      message, getattr(exc, "headers", None))
+        safe_errors = {
+            400: ("bad_request", "Bad request."),
+            401: ("unauthorized", "Authentication required."),
+            403: ("forbidden", "Forbidden."),
+            404: ("not_found", "Not found."),
+            405: ("method_not_allowed", "Method not allowed."),
+            413: ("payload_too_large", "Request body is too large."),
+            429: ("rate_limited", "Too many requests."),
+        }
+        code, message = safe_errors.get(
+            exc.status_code, ("http_error", "The request could not be completed.")
+        )
+        return _error(request, exc.status_code, code, message, getattr(exc, "headers", None))
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
