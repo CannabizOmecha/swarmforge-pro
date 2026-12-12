@@ -130,3 +130,21 @@ def test_cors_only_for_listed_origins():
     bad = c.get("/", headers={"Origin": "https://evil.example"})
     assert ok.headers.get("access-control-allow-origin") == "https://ok.example"
     assert "access-control-allow-origin" not in bad.headers
+
+
+
+def test_json_formatter_omits_unapproved_sensitive_fields():
+    import json
+    import logging
+
+    from swarmforge.logs import JsonFormatter
+
+    record = logging.LogRecord("test", logging.INFO, __file__, 1, "safe event", (), None)
+    record.request_id = "req-123"
+    record.authorization = "Bearer do-not-log-this"
+    record.api_key = "super-secret"
+    rendered = JsonFormatter().format(record)
+    payload = json.loads(rendered)
+    assert payload["request_id"] == "req-123"
+    assert "authorization" not in payload and "api_key" not in payload
+    assert "do-not-log-this" not in rendered and "super-secret" not in rendered
