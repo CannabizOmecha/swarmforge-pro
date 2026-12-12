@@ -146,3 +146,20 @@ def test_docs_off_by_default_in_production():
     assert make_client().get("/docs").status_code == 200  # test environment
     forced = SyncASGIClient(create_app(load_settings({"SWARMFORGE_ENABLE_DOCS": "true"})))
     assert forced.get("/docs").status_code == 200
+
+
+
+def test_http_500_detail_is_not_exposed(client):
+    from fastapi import APIRouter, HTTPException
+
+    router = APIRouter()
+
+    @router.get("/secret-error")
+    def secret_error():
+        raise HTTPException(status_code=500, detail="private credential detail")
+
+    client.app.include_router(router)
+    response = client.get("/secret-error")
+    assert response.status_code == 500
+    assert "private credential detail" not in response.text
+    assert response.json()["error"]["message"] == "The request could not be completed."
