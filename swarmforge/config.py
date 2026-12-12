@@ -29,9 +29,11 @@ class Settings(BaseModel):
     # If it is not set, write actions are disabled rather than left open.
     api_key: SecretStr | None = None
 
-    # Requests per minute allowed for one client, and for the whole instance.
+    # Requests per minute allowed for one client.
     rate_limit_per_minute: int = Field(default=60, ge=1, le=10_000)
-    global_rate_limit_per_minute: int = Field(default=600, ge=1, le=100_000)
+    # Optional ceiling for the whole instance. 0 (default) means off: a shared
+    # bucket lets one attacker with many addresses lock everyone out.
+    global_rate_limit_per_minute: int = Field(default=0, ge=0, le=100_000)
 
     # Number of trusted reverse-proxy hops allowed to supply X-Forwarded-For.
     # Zero ignores forwarded headers entirely; configure only for a known proxy.
@@ -43,7 +45,8 @@ class Settings(BaseModel):
     # Origins allowed to call the API from a browser. Empty means same-origin only.
     allowed_origins: tuple[str, ...] = ()
 
-    enable_docs: bool = True
+    # Interactive /docs page. Unset means on everywhere except production.
+    enable_docs: bool | None = None
 
     @field_validator("api_key")
     @classmethod
@@ -70,6 +73,12 @@ class Settings(BaseModel):
     @property
     def writes_enabled(self) -> bool:
         return self.api_key is not None
+
+    @property
+    def docs_enabled(self) -> bool:
+        if self.enable_docs is None:
+            return self.environment != "production"
+        return self.enable_docs
 
 
 _BOOL = {"1": True, "true": True, "yes": True, "on": True,

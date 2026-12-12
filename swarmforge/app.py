@@ -20,7 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
@@ -74,9 +74,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="SwarmForge Pro",
         version=__version__,
-        docs_url="/docs" if settings.enable_docs else None,
+        docs_url="/docs" if settings.docs_enabled else None,
         redoc_url=None,
-        openapi_url="/openapi.json" if settings.enable_docs else None,
+        openapi_url="/openapi.json" if settings.docs_enabled else None,
     )
     app.state.settings = settings
     app.state.started_at = time.time()
@@ -117,12 +117,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"service": "swarmforge-pro", "version": __version__, "status": "ok",
                 "dashboard": "/dashboard"}
 
-    @app.get("/healthz")
+    @app.api_route("/healthz", methods=["GET", "HEAD"])
     def healthz() -> dict[str, str]:
         """Liveness: the process is up and answering."""
         return {"status": "ok"}
 
-    @app.get("/readyz")
+    @app.api_route("/readyz", methods=["GET", "HEAD"])
     def readyz() -> dict[str, object]:
         """Readiness: config loaded and static assets present."""
         checks = {
@@ -160,9 +160,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     # ---- write routes ------------------------------------------------------
-    @app.post("/deploy", dependencies=[Depends(require_api_key)])
-    def deploy(body: DeployRequest | None = None) -> JSONResponse:
-        body = body or DeployRequest()
+    @app.post("/deploy", dependencies=[Depends(require_api_key)],
+              openapi_extra={"requestBody": {"required": False, "content": {
+                  "application/json": {"schema": DeployRequest.model_json_schema()}}}})
+    async def deploy(request: Request) -> JSONResponse:
+        # The body is read only after the API key check above has passed, so an
+        # unauthenticated caller never gets parser or validation feedback.
+        raw = await request.body()
+        try:
+            body = DeployRequest.model_validate_json(raw) if raw.strip() else DeployRequest()
+        except ValidationError as exc:
+            fields = "; ".join(
+                f"{'.'.join(str(p) for p in err['loc']) or 'body'}: {err['msg']}"
+                for err in exc.errors(include_input=False)
+            )
+            raise ApiError(422, "invalid_request", f"Request did not validate: {fields}")
         raise ApiError(
             501, "not_implemented",
             f"Agent runs are not built yet. Requested agents: {', '.join(body.agents)}. "
@@ -187,7 +199,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(
         GuardMiddleware,
         per_client=TokenBucketLimiter(settings.rate_limit_per_minute),
-        global_limiter=TokenBucketLimiter(settings.global_rate_limit_per_minute),
+        global_limiter=(TokenBucketLimiter(settings.global_rate_limit_per_minute)
+                        if settings.global_rate_limit_per_minute else None),
         max_body_bytes=settings.max_body_bytes,
         trusted_proxy_hops=settings.trusted_proxy_hops,
     )

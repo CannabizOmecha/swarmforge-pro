@@ -30,8 +30,8 @@ Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 
-_REQUEST_ID_OK = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
-_EXEMPT_FROM_RATE_LIMIT = {"/healthz", "/readyz"}
+_REQUEST_ID_OK = re.compile(r"[A-Za-z0-9._-]{1,64}")
+_EXEMPT_FROM_RATE_LIMIT = {"/healthz", "/healthz/", "/readyz", "/readyz/"}
 
 SECURITY_HEADERS: list[tuple[bytes, bytes]] = [
     (b"x-content-type-options", b"nosniff"),
@@ -53,25 +53,39 @@ CSP_DOCS = (
 )
 
 
+def _normalize_ip(value: str) -> str:
+    """Group IPv6 clients by /64, since one user typically controls a whole /64."""
+    ip = ipaddress.ip_address(value)
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
 def client_key(scope: Scope, trusted_proxy_hops: int = 0) -> str:
     """Use the socket peer unless a known reverse-proxy chain is configured.
 
     Forwarded headers are untrusted by default. When trust is configured,
-    select the client address at the trusted boundary and validate it.
+    read every X-Forwarded-For line as one list, select the client address at
+    the trusted boundary and validate it. IPv6 clients are grouped per /64.
     """
     client = scope.get("client")
-    fallback = str(client[0]) if client else "unknown"
+    try:
+        fallback = _normalize_ip(str(client[0])) if client else "unknown"
+    except ValueError:
+        fallback = str(client[0])
     if trusted_proxy_hops < 1:
         return fallback
-    forwarded = next((v for k, v in scope.get("headers", []) if k == b"x-forwarded-for"), None)
-    if not forwarded:
-        return fallback
-    parts = [p.strip() for p in forwarded.decode("latin-1").split(",") if p.strip()]
+    parts: list[str] = []
+    for name, value in scope.get("headers", []):
+        if name == b"x-forwarded-for":
+            parts.extend(p.strip() for p in value.decode("latin-1").split(",") if p.strip())
     index = len(parts) - trusted_proxy_hops
-    if index < 0:
+    if not parts or index < 0:
         return fallback
     try:
-        return str(ipaddress.ip_address(parts[index]))
+        return _normalize_ip(parts[index])
     except ValueError:
         return fallback
 
@@ -88,7 +102,7 @@ class GuardMiddleware:
         app: ASGIApp,
         *,
         per_client: TokenBucketLimiter,
-        global_limiter: TokenBucketLimiter,
+        global_limiter: TokenBucketLimiter | None,
         max_body_bytes: int,
         trusted_proxy_hops: int = 0,
     ) -> None:
@@ -107,7 +121,7 @@ class GuardMiddleware:
         path: str = scope.get("path", "")
         headers = dict(scope.get("headers", []))
         incoming_id = headers.get(b"x-request-id", b"").decode("latin-1")
-        request_id = incoming_id if _REQUEST_ID_OK.match(incoming_id) else uuid.uuid4().hex
+        request_id = incoming_id if _REQUEST_ID_OK.fullmatch(incoming_id) else uuid.uuid4().hex
         scope.setdefault("state", {})["request_id"] = request_id
         status_holder = {"status": 500, "started": False}
         csp = CSP_DOCS if path in ("/docs", "/redoc") else CSP_DEFAULT
@@ -151,7 +165,7 @@ class GuardMiddleware:
             # 2. Rate limits (health checks are exempt so Render never sees a false failure).
             if path not in _EXEMPT_FROM_RATE_LIMIT:
                 ok, wait = self.per_client.allow(client_key(scope, self.trusted_proxy_hops))
-                if ok:
+                if ok and self.global_limiter is not None:
                     ok, wait = self.global_limiter.allow("*")
                 if not ok:
                     retry = str(max(1, math.ceil(wait))).encode()
@@ -163,7 +177,10 @@ class GuardMiddleware:
             declared = headers.get(b"content-length")
             if declared is not None:
                 try:
-                    too_big = int(declared) > self.max_body_bytes
+                    size = int(declared)
+                    if size < 0:
+                        raise ValueError
+                    too_big = size > self.max_body_bytes
                 except ValueError:
                     await respond(400, "bad_request", "Invalid Content-Length header.")
                     return

@@ -114,3 +114,36 @@ def test_docs_can_be_turned_off():
     c = make_client(enable_docs="false")
     assert c.get("/docs").status_code == 404
     assert c.get("/openapi.json").status_code == 404
+
+
+# ---- fixes from the independent review (Dec 12) -----------------------------
+
+def test_bad_json_without_key_gets_401_not_parser_feedback(keyed_client):
+    r = keyed_client.post("/deploy", content=b"{not json",
+                          headers={"Content-Type": "application/json"})
+    assert r.status_code == 401
+
+
+def test_bad_json_with_writes_off_gets_503(client):
+    r = client.post("/deploy", content=b"{not json",
+                    headers={"Content-Type": "application/json"})
+    assert r.status_code == 503
+
+
+def test_validation_errors_do_not_echo_input(keyed_client):
+    r = keyed_client.post("/deploy", json={"agents": ["<script>evil</script>"]},
+                          headers={"X-API-Key": API_KEY})
+    assert r.status_code == 422 and "evil" not in r.text
+
+
+def test_docs_off_by_default_in_production():
+    from fastapi.testclient import TestClient
+
+    from swarmforge.app import create_app
+    from swarmforge.config import load_settings
+
+    prod = TestClient(create_app(load_settings({})))
+    assert prod.get("/docs").status_code == 404
+    assert make_client().get("/docs").status_code == 200  # test environment
+    forced = TestClient(create_app(load_settings({"SWARMFORGE_ENABLE_DOCS": "true"})))
+    assert forced.get("/docs").status_code == 200

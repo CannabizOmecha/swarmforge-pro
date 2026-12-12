@@ -16,7 +16,7 @@ server actually knows; nothing is simulated.
 | GET | `/revenue` | `null` until a real revenue data source is connected |
 | POST | `/deploy` | Needs `X-API-Key`. Returns 501: agent runs are not built yet |
 | GET | `/dashboard` | Status page served by the app itself (same origin) |
-| GET | `/docs` | Interactive API docs (turn off with `SWARMFORGE_ENABLE_DOCS=false`) |
+| GET | `/docs` | Interactive API docs (off in production unless `SWARMFORGE_ENABLE_DOCS=true`) |
 
 All errors share one shape:
 `{"error": {"status", "code", "message", "request_id"}}`.
@@ -29,28 +29,31 @@ All errors share one shape:
 | `SWARMFORGE_ENVIRONMENT` | `production` | `development`, `test` or `production` |
 | `SWARMFORGE_LOG_LEVEL` | `INFO` | JSON logs, one line per request |
 | `SWARMFORGE_RATE_LIMIT_PER_MINUTE` | `60` | Per client |
-| `SWARMFORGE_GLOBAL_RATE_LIMIT_PER_MINUTE` | `600` | Whole instance |
+| `SWARMFORGE_GLOBAL_RATE_LIMIT_PER_MINUTE` | `0` (off) | Optional ceiling for the whole instance |
 | `SWARMFORGE_TRUSTED_PROXY_HOPS` | `0` | Trust forwarded client IP/protocol headers only when the exact proxy chain is known; zero ignores them |
 | `SWARMFORGE_MAX_BODY_BYTES` | `65536` | Larger bodies get 413 |
 | `SWARMFORGE_ALLOWED_ORIGINS` | empty | Comma list of https origins for browser calls from other sites |
-| `SWARMFORGE_ENABLE_DOCS` | `true` | |
+| `SWARMFORGE_ENABLE_DOCS` | unset | Unset: on except in production |
 
 An invalid value stops the app at startup instead of running with a guess.
 
 ## Safety and reliability built in
 
 - Typed, validated config; secrets only from the environment.
-- API key on write actions, compared in constant time; off when unset.
-- Per-client and global rate limits (in memory, one instance); health checks exempt.
+- API key on write actions, compared in constant time and checked before the body is read; off when unset.
+- Per-client rate limit (in memory, one instance; IPv6 grouped per /64); health checks exempt.
 - Request body size limit, including streamed bodies.
 - Security headers and a strict Content-Security-Policy on every response.
-- Request IDs on every response and log line.
+- Request IDs on every response and on the app's JSON log lines (uvicorn's own access line has none).
 - HSTS is emitted only on HTTPS (or HTTPS asserted through an explicitly trusted proxy).
 - Forwarded client-IP headers are ignored unless trusted proxy hops are explicitly configured; malformed addresses fall back to the socket peer.
+  On Render, with the default of 0, every visitor arrives from Render's proxy and so shares one
+  rate-limit bucket. Before relying on per-visitor limits, confirm the proxy chain on the live
+  service and set `SWARMFORGE_TRUSTED_PROXY_HOPS` to match.
 - Structured logs use an allowlist of fields and omit exception messages to reduce accidental secret/PII leakage.
 - Unhandled errors return a plain 500 with no internals; exception type is logged without exception text.
-- Pinned dependencies, pinned Python (`.python-version`), CI that runs the tests
-  and boots the server with Render's start command.
+- Every runtime dependency pinned (top-level and transitive), pinned Python (`.python-version`),
+  CI that runs the tests and boots the server with Render's start command.
 
 ## Run locally
 

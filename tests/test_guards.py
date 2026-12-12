@@ -148,3 +148,66 @@ def test_json_formatter_omits_unapproved_sensitive_fields():
     assert payload["request_id"] == "req-123"
     assert "authorization" not in payload and "api_key" not in payload
     assert "do-not-log-this" not in rendered and "super-secret" not in rendered
+
+
+# ---- fixes from the independent review (Dec 12) -----------------------------
+
+def test_global_limit_is_off_by_default():
+    c = make_client(rate_limit_per_minute="100")
+    codes = [c.get("/", headers={"X-Forwarded-For": f"10.0.1.{i}"}).status_code for i in range(50)]
+    assert set(codes) == {200}
+
+
+def test_all_forwarded_for_lines_are_read_as_one_list():
+    scope = {"headers": [(b"x-forwarded-for", b"6.6.6.6"), (b"x-forwarded-for", b"2.2.2.2")],
+             "client": ("9.9.9.9", 1)}
+    assert client_key(scope, trusted_proxy_hops=1) == "2.2.2.2"
+    assert client_key(scope) == "9.9.9.9"  # forwarded headers ignored by default
+
+
+def test_ipv6_clients_share_one_bucket_per_64():
+    a = {"headers": [(b"x-forwarded-for", b"2001:db8:1:2::1")], "client": None}
+    b = {"headers": [(b"x-forwarded-for", b"2001:db8:1:2:ffff::9")], "client": None}
+    other = {"headers": [(b"x-forwarded-for", b"2001:db8:1:3::1")], "client": None}
+    assert client_key(a, 1) == client_key(b, 1) == "2001:db8:1:2::/64"
+    assert client_key(other, 1) != client_key(a, 1)
+    mapped = {"headers": [(b"x-forwarded-for", b"::ffff:1.2.3.4")], "client": None}
+    assert client_key(mapped, 1) == "1.2.3.4"
+    assert client_key({"headers": [], "client": ("2001:db8:9:9::5", 1)}) == "2001:db8:9:9::/64"
+
+
+def test_request_id_with_trailing_newline_is_not_accepted():
+    from swarmforge.middleware import _REQUEST_ID_OK
+    assert _REQUEST_ID_OK.fullmatch("abc-123")
+    assert _REQUEST_ID_OK.fullmatch("abc\n") is None
+
+
+def test_negative_content_length_is_rejected():
+    import asyncio
+
+    from swarmforge.middleware import GuardMiddleware
+
+    called = []
+
+    async def inner(scope, receive, send):
+        called.append(True)
+
+    mw = GuardMiddleware(inner, per_client=TokenBucketLimiter(100), global_limiter=None,
+                         max_body_bytes=1024)
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/deploy",
+             "headers": [(b"content-length", b"-5")], "client": ("1.1.1.1", 1)}
+    asyncio.run(mw(scope, receive, send))
+    assert not called and sent[0]["status"] == 400
+
+
+def test_head_works_on_health_routes(client):
+    assert client.head("/healthz").status_code == 200
+    assert client.head("/readyz").status_code == 200
