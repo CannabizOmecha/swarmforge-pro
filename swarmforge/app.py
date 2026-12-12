@@ -127,7 +127,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Readiness: config loaded and static assets present."""
         checks = {
             "config": True,
-            "dashboard_assets": (STATIC_DIR / "dashboard.html").is_file(),
+            "dashboard_html": (STATIC_DIR / "dashboard.html").is_file(),
+            "dashboard_css": (STATIC_DIR / "dashboard.css").is_file(),
+            "dashboard_js": (STATIC_DIR / "dashboard.js").is_file(),
         }
         ready = all(checks.values())
         body = {"status": "ready" if ready else "not_ready", "checks": checks,
@@ -187,5 +189,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         per_client=TokenBucketLimiter(settings.rate_limit_per_minute),
         global_limiter=TokenBucketLimiter(settings.global_rate_limit_per_minute),
         max_body_bytes=settings.max_body_bytes,
+        trusted_proxy_hops=settings.trusted_proxy_hops,
     )
     return app
