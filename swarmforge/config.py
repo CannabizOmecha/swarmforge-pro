@@ -8,6 +8,7 @@ Secrets live only in the environment, never in the code.
 from __future__ import annotations
 
 import os
+from urllib.parse import urlsplit
 from typing import Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
@@ -66,8 +67,18 @@ class Settings(BaseModel):
         for origin in value:
             if origin == "*":
                 raise ValueError("'*' is not allowed; list each origin")
-            if not origin.startswith(("https://", "http://localhost", "http://127.0.0.1")):
-                raise ValueError(f"origin {origin!r} must use https (or be localhost)")
+            try:
+                parsed = urlsplit(origin)
+                hostname = (parsed.hostname or "").lower()
+                _ = parsed.port  # force validation of malformed/out-of-range ports
+            except ValueError:
+                raise ValueError(f"origin {origin!r} is malformed") from None
+            local_http = parsed.scheme == "http" and hostname in {"localhost", "127.0.0.1", "::1"}
+            secure_https = parsed.scheme == "https" and bool(hostname)
+            if not (local_http or secure_https):
+                raise ValueError(f"origin {origin!r} must use https (or exact localhost)")
+            if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+                raise ValueError(f"origin {origin!r} must contain only scheme, host and optional port")
         return value
 
     @property
