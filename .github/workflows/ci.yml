@@ -21,11 +21,12 @@ jobs:
         with:
           python-version-file: .python-version
           cache: pip
-          cache-dependency-path: requirements-dev.txt
-      - name: Install pinned dependencies
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install hash-locked dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements-dev.txt
+          python -m pip install --require-hashes -r requirements-dev.txt
           python -m pip check
       - name: Compile all Python modules
         run: python -m compileall -q main.py swarmforge tests
@@ -55,3 +56,32 @@ jobs:
           done
           echo "server did not become healthy"
           exit 1
+
+  audit:
+    # Checks every locked package against the PyPI/OSV vulnerability database.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - name: Install the audit tool from its own lock file
+        run: python -m pip install --require-hashes -r requirements-audit.txt
+      - name: Audit runtime and test dependencies
+        run: |
+          pip-audit --strict --require-hashes --disable-pip -r requirements.txt
+          pip-audit --strict --require-hashes --disable-pip -r requirements-dev.txt
+
+  install-check:
+    # The lock is resolved for every platform. Prove a Windows install still
+    # works, since uvloop has no Windows build.
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+      - name: Install the runtime lock with hash checking
+        run: python -m pip install --require-hashes -r requirements.txt
