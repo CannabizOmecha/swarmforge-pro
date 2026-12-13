@@ -47,6 +47,7 @@ All errors share one shape:
 | `SWARMFORGE_REFUSAL_FALLBACK` | `false` | Re-run a declined call on another model in the same request. When on, every call is reserved at the most expensive rate (about $11 per run), so raise the daily limit to match |
 | `SWARMFORGE_AUDIT_PATH` | `audit/log.jsonl` | Hash-chained audit log of runs and decisions |
 | `SWARMFORGE_SPEND_LEDGER_PATH` | `state/spend-ledger.json` | Live mode's record of today's spend; put it on a persistent disk if the host has one |
+| `SWARMFORGE_SPEND_LEDGER_URL` | unset | Optional `redis://` or `rediss://` URL of a Redis-compatible store (Render Key Value). When set, the spend ledger lives there instead of on disk, so a redeploy or restart of the web service no longer wipes it |
 | `SWARMFORGE_MAX_STORED_RUNS` | `100` | Oldest runs are dropped from memory past this |
 | `ANTHROPIC_API_KEY` | unset | Needed only for `live`; without it the engine reports itself unavailable |
 
@@ -89,6 +90,16 @@ Safety rails:
   To recover from a damaged or unsaved ledger: restart the service; if it is
   still damaged, delete the file and set the ledger up again.
   One server process per ledger file (an exclusive lock enforces it on Linux).
+- **Ledger in a key-value store (optional).** With `SWARMFORGE_SPEND_LEDGER_URL`
+  set, the ledger is one record in that store, written with compare-and-set on a
+  generation number. If another process wrote it since this one last did (for
+  example during a deploy), the older process pauses instead of overwriting. If
+  the store can't be reached, or the record is damaged or has disappeared, runs
+  pause with 503 `spend_ledger_unavailable`; nothing is ever recreated without a
+  person pressing **Set up spend ledger**. Render's free Key Value keeps data in
+  memory only, so Render restarting that store loses the record: runs then pause
+  and setting it up again counts the rest of that UTC day as spent. That costs a
+  day of runs, never money.
   **Set a spend limit in the Anthropic Console as well: it is the one cap this
   code cannot reset.**
 - The approval gate relies on the model's own `reversible` flag. A goal can

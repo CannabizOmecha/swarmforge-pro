@@ -67,7 +67,19 @@ class Settings(BaseModel):
     # Where live mode keeps today's spend so a restart does not reset the cap.
     # Point it at a persistent disk where the host has one.
     spend_ledger_path: str = Field(default="state/spend-ledger.json", min_length=1, max_length=255)
+    # Optional Redis-compatible store for the ledger (e.g. Render Key Value's internal
+    # URL). When set it replaces the file, so web-service restarts don't wipe it.
+    spend_ledger_url: SecretStr | None = None
     max_stored_runs: int = Field(default=100, ge=1, le=1_000)
+
+    @field_validator("spend_ledger_url")
+    @classmethod
+    def _ledger_url(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None or value.get_secret_value() == "":
+            return None
+        if not value.get_secret_value().startswith(("redis://", "rediss://")):
+            raise ValueError("must start with redis:// or rediss://")
+        return value
 
     @field_validator("api_key")
     @classmethod

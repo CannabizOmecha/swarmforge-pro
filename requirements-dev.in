@@ -4,3 +4,5 @@
 -r requirements.in
 pytest==9.2.0
 httpx==0.29.0
+# In-memory Redis for the key-value ledger tests.
+fakeredis==2.41.0

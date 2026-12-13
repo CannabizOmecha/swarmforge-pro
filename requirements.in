@@ -9,3 +9,5 @@ pydantic==2.14.4
 starlette==1.10.0
 # Claude API client for the expert swarm engine (only used in live mode).
 anthropic==2.20.0
+# Client for the optional key-value spend ledger (SWARMFORGE_SPEND_LEDGER_URL).
+redis==8.2.0
