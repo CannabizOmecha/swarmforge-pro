@@ -1,27 +1,12 @@
-from fastapi import FastAPI
-app = FastAPI()
+"""Entry point. Render starts the service with: uvicorn main:app --host 0.0.0.0 --port $PORT"""
 
-@app.get("/")
-def home():
-    return {"SwarmForge": "Pro 2.0 LIVE"}
+from swarmforge.app import create_app
 
-@app.post("/deploy")
-def deploy():
-    return {
-        "status": "SUCCESS",
-        "agents": {
-            "developer": "NeuroSymbolic OK",
-            "marketer": "Causal OK",
-            "analyst": "Quantum OK", 
-            "compliance": "Formal OK"
-        },
-        "revenue": "$3790/month"
-    }
-
-@app.get("/revenue")
-def revenue():
-    return {"projection": "$3790", "SVY": 4.2}
+app = create_app()
 
 if __name__ == "__main__":
+    import os
+
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+
+    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", "8000")))
