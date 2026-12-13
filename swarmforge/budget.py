@@ -351,6 +351,12 @@ class SpendLedger:
             self._reserved = max(0.0, self._reserved - amount)
             self._commit(strict=False)
 
+    def totals(self) -> tuple[float, float]:
+        """Today's (spent, reserved) in USD, unrounded. Used by the evaluation harness."""
+        with self._lock:
+            self._roll()
+            return self._spent, self._reserved
+
     def remaining_locked(self) -> float:
         return max(0.0, self.daily_limit_usd - self._spent - self._reserved)
 

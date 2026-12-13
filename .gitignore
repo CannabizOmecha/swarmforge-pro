@@ -8,3 +8,6 @@ venv/
 # Local audit logs and the spend ledger written by the swarm engine
 audit/
 state/
+# Private evaluation inputs (real product facts) and their results
+*.private.json
+private-evals/
