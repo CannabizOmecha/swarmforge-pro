@@ -136,6 +136,10 @@ Safety rails:
 
 ### Changing dependencies
 
+Dependabot's own lock update resolves for Linux only and drops Windows-only
+packages (CI's Windows install check then fails). Before merging one of its
+Python pull requests, regenerate the locks with the commands below on its branch.
+
 Edit `requirements.in` (or `requirements-dev.in`), then regenerate the locks:
 
 ```bash
