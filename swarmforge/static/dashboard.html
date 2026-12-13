@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SwarmForge Pro</title>
+  <link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+  <main>
+    <h1>SwarmForge Pro</h1>
+    <p class="sub">Live status from this server. Nothing on this page is simulated.</p>
+
+    <section>
+      <h2>Health</h2>
+      <pre id="health">Checking…</pre>
+    </section>
+
+    <section>
+      <h2>Agents</h2>
+      <pre id="agents">Loading…</pre>
+    </section>
+
+    <section>
+      <h2>Revenue</h2>
+      <pre id="revenue">Loading…</pre>
+    </section>
+
+    <section>
+      <h2>Run agents</h2>
+      <label for="key">API key</label>
+      <input id="key" type="password" autocomplete="off" placeholder="X-API-Key">
+      <button id="deploy" type="button">Run (dry run)</button>
+      <pre id="deployResult" hidden></pre>
+    </section>
+  </main>
+  <script src="/static/dashboard.js"></script>
+</body>
+</html>
