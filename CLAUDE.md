@@ -11,7 +11,7 @@ SwarmForge Pro is a FastAPI service deployed on Render (`srv-d53b0rjuibrs73fohp0
 ## Commands
 
 ```bash
-pip install -r requirements-dev.txt      # runtime pins + pytest + httpx
+pip install --require-hashes -r requirements-dev.txt   # hash-locked runtime + test deps
 python -m pytest                         # full suite; CI runs it 3 times
 python -m compileall -q main.py swarmforge tests
 uvicorn main:app --reload                # local server (Render: --host 0.0.0.0 --port $PORT)
@@ -25,17 +25,23 @@ uvicorn main:app --reload                # local server (Render: --host 0.0.0.0 
 - `swarmforge/middleware.py`: one pure ASGI guard, which adds the request ID, the per-client rate limit, the body size limit (streamed bodies too), security headers and CSP, HSTS only on HTTPS, a catch-all 500 and the access log.
 - `swarmforge/ratelimit.py`: in-memory token bucket for one instance. IPv6 is grouped per /64.
 - `swarmforge/logs.py`: JSON logs with an allowlist of fields. Exception text is never logged.
+- `swarmforge/{swarm,llm,schemas,audit,runs}.py`: the expert swarm engine. Five experts propose, a critic scores each, a judge picks one, and irreversible plans wait for a human decision. Runs go one at a time in a background thread (POST /runs returns 202, then poll). Every decision goes to a hash-chained audit log before it takes effect.
+- `swarmforge/budget.py`: the daily spend cap. It reserves a run's worst case up front and charges actual usage per call. Calls that may have been billed (timeouts, 5xx) are charged in full. In live mode the ledger is a checksummed JSON file that fails closed. A new ledger counts the rest of that UTC day as spent, and an exclusive lock allows one process per file.
 - `swarmforge/static/`: same-origin dashboard. CSP blocks inline scripts and styles, so keep JS and CSS in their own files.
 - `tests/`: pytest with `SyncASGIClient` (`tests/conftest.py`), an httpx ASGI transport. Don't use Starlette's deprecated `TestClient`.
 
 ## Conventions
 
 - Write actions need `X-API-Key` (`SWARMFORGE_API_KEY`, 32+ characters). With it unset, writes are off (503), not open. Check auth before reading the body, and never echo request input in errors.
-- Client IP comes from `X-Forwarded-For` only when `SWARMFORGE_TRUSTED_PROXY_HOPS` > 0. Render is set to 1.
-- `requirements.txt` pins every runtime package, transitive ones included. After a change, rebuild it from a clean venv with `pip freeze`, then run `pip check`.
+- Client IP comes from `X-Forwarded-For` only when `SWARMFORGE_TRUSTED_PROXY_HOPS` > 0. Render sends 3 entries and is set to 3. Access logs show `forwarded_hops`, `client_bucket` and `peer_bucket` (keyed hashes, never IPs); for normal visits the two buckets should match.
+- Dependencies: edit `requirements.in` / `requirements-dev.in`, then regenerate the hash locks with `uv pip compile --universal --python-version 3.13 --generate-hashes <file>.in -o <file>.txt`. Dependabot's Python PRs re-lock for Linux only, so re-lock them with uv before merging.
+- CI jobs `test`, `audit` (pip-audit), `install-check` (Windows) and CodeQL `Analyze (python)` must stay green. Actions are pinned to full commit SHAs.
+- The engine stays `off` in production unless the owner says otherwise. Never add model API keys or turn it on yourself.
 - Python version is pinned in `.python-version` (3.13).
 - Don't add fabricated numbers or success claims. A test scans the shipped code for the old fake values.
 
-## In progress
+## Owner's open steps
 
-- PR #10 adds the expert swarm engine (from the closed PR #8): `swarmforge/{swarm,llm,schemas,audit,budget,runs}.py`. It's off by default (`SWARMFORGE_ENGINE=off|demo|live`), and every run route needs the API key. A daily spend cap (`SWARMFORGE_DAILY_SPEND_LIMIT_USD`) reserves a run's worst case before it starts. Live mode needs `ANTHROPIC_API_KEY`.
+- Render health check path `/healthz` (not set yet).
+- A spend limit in the Anthropic Console: it is the one cap this code cannot reset.
+- `governance/Install-BranchProtection.ps1` (requires the four CI checks on `main`) and turning on the dependency graph and private vulnerability reporting. Not applied yet.
