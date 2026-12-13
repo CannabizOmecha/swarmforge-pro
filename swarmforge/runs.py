@@ -13,7 +13,7 @@ import uuid
 from collections import OrderedDict
 
 from .audit import AuditLog
-from .budget import BudgetExceeded, FileLedgerStore, SpendLedger
+from .budget import BudgetExceeded, FileLedgerStore, KeyValueLedgerStore, SpendLedger
 from .config import Settings
 from .llm import LLM, ClaudeLLM, FakeLLM
 from .schemas import RunResult, RunStatus
@@ -43,6 +43,12 @@ def live_credentials_present(env=None) -> bool:
     return bool(env.get("ANTHROPIC_API_KEY") or env.get("ANTHROPIC_AUTH_TOKEN"))
 
 
+def _ledger_store(settings: Settings):
+    if settings.spend_ledger_url is not None:
+        return KeyValueLedgerStore(settings.spend_ledger_url.get_secret_value())
+    return FileLedgerStore(settings.spend_ledger_path)
+
+
 class RunManager:
     def __init__(self, settings: Settings, llm: LLM | None = None, env=None):
         self.settings = settings
@@ -53,7 +59,7 @@ class RunManager:
             daily_limit_usd=settings.daily_spend_limit_usd,
             model=settings.model,
             max_tokens_per_call=settings.max_tokens_per_call,
-            store=FileLedgerStore(settings.spend_ledger_path) if self.mode == "live" else None,
+            store=_ledger_store(settings) if self.mode == "live" else None,
             assume_fallback=settings.refusal_fallback,
         )
         self.swarm: Swarm | None = None

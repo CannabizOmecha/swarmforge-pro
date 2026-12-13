@@ -26,6 +26,13 @@ Surviving restarts (live mode):
   runs resume at the next UTC midnight. A restart can never buy a fresh $5.
 - One process per ledger file, enforced with an exclusive file lock where the
   platform supports it (Linux, macOS).
+- Instead of a file, the ledger can live in a Redis-compatible key-value store
+  (SWARMFORGE_SPEND_LEDGER_URL, e.g. Render Key Value), so restarts and deploys
+  of the web service don't wipe it. Writes are compare-and-set on a generation
+  number, so a second process that changes the record makes the other one
+  pause instead of overwriting it. If the store can't be reached, or its record
+  is missing (Render's free store keeps data in memory only), paid runs pause
+  exactly as with a missing file.
 
 Set a spend limit in the Anthropic Console as well: it is the only cap this
 code cannot reset.
@@ -105,11 +112,45 @@ class LedgerStoreError(RuntimeError):
     pass
 
 
+class LedgerWriteError(OSError):
+    """A key-value write failed or lost a compare-and-set race."""
+
+
 LEDGER_VERSION = 1
 
 
 def _canonical(state: dict) -> bytes:
     return json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
+
+
+def render_ledger_doc(state: dict, generation: int | None = None) -> bytes:
+    doc = {"version": LEDGER_VERSION, "state": state,
+           "sha256": hashlib.sha256(_canonical(state)).hexdigest()}
+    if generation is not None:
+        doc["generation"] = generation
+    return json.dumps(doc, sort_keys=True, indent=2).encode()
+
+
+def parse_ledger_doc(raw: bytes | str) -> tuple[dict, int | None]:
+    """Validate a stored ledger. Returns (state, generation) or raises LedgerStoreError."""
+    try:
+        doc = json.loads(raw)
+        state = doc["state"]
+        ok = (doc.get("version") == LEDGER_VERSION and isinstance(state, dict)
+              and doc.get("sha256") == hashlib.sha256(_canonical(state)).hexdigest())
+        day = state["day"]
+        spent, reserved, runs = float(state["spent"]), float(state["reserved"]), int(state["runs"])
+        generation = doc.get("generation")
+        if generation is not None and not isinstance(generation, int):
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        raise LedgerStoreError("the spend ledger record is damaged") from None
+    if not ok:
+        raise LedgerStoreError("the spend ledger record failed its checksum")
+    if not isinstance(day, str) or min(spent, reserved, runs) < 0 or not all(
+            map(lambda v: v == v and v != float("inf"), (spent, reserved))):
+        raise LedgerStoreError("the spend ledger record holds impossible values")
+    return {"day": day, "spent": spent, "reserved": reserved, "runs": runs}, generation
 
 
 class FileLedgerStore:
@@ -138,6 +179,11 @@ class FileLedgerStore:
             os.close(self._lock_fd)  # closing the descriptor drops the flock
             self._lock_fd = None
 
+    hint = "Check the file at the SWARMFORGE_SPEND_LEDGER_PATH location"
+
+    def prepare(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
     def exists(self) -> bool:
         return self.path.exists()
 
@@ -148,26 +194,10 @@ class FileLedgerStore:
             raise LedgerStoreError("the spend ledger file is missing") from None
         except OSError as e:
             raise LedgerStoreError(f"the spend ledger file cannot be read ({type(e).__name__})") from None
-        try:
-            doc = json.loads(raw)
-            state = doc["state"]
-            ok = (doc.get("version") == LEDGER_VERSION and isinstance(state, dict)
-                  and doc.get("sha256") == hashlib.sha256(_canonical(state)).hexdigest())
-            day = state["day"]
-            spent, reserved, runs = float(state["spent"]), float(state["reserved"]), int(state["runs"])
-        except (ValueError, KeyError, TypeError):
-            raise LedgerStoreError("the spend ledger file is damaged") from None
-        if not ok:
-            raise LedgerStoreError("the spend ledger file failed its checksum")
-        if not isinstance(day, str) or min(spent, reserved, runs) < 0 or not all(
-                map(lambda v: v == v and v != float("inf"), (spent, reserved))):
-            raise LedgerStoreError("the spend ledger file holds impossible values")
-        return {"day": day, "spent": spent, "reserved": reserved, "runs": runs}
+        return parse_ledger_doc(raw)[0]
 
     def write(self, state: dict) -> None:
-        doc = {"version": LEDGER_VERSION, "state": state,
-               "sha256": hashlib.sha256(_canonical(state)).hexdigest()}
-        data = json.dumps(doc, sort_keys=True, indent=2).encode()
+        data = render_ledger_doc(state)
         directory = self.path.parent
         fd, tmp = tempfile.mkstemp(prefix=".ledger-", dir=directory)
         try:
@@ -194,6 +224,84 @@ class FileLedgerStore:
             os.close(dir_fd)
 
 
+class KeyValueLedgerStore:
+    """The ledger in a Redis-compatible store (e.g. Render Key Value).
+
+    Every write is a compare-and-set on a generation number: if anything else
+    changed the record since this process last read or wrote it, the write is
+    refused and the ledger pauses paid runs rather than overwrite another
+    process's spend.
+    """
+
+    hint = "Check the key-value store at SWARMFORGE_SPEND_LEDGER_URL"
+
+    def __init__(self, url: str, key: str = "swarmforge:spend-ledger", client=None):
+        if client is None:
+            import redis  # lazy: only needed when this store is configured
+            client = redis.Redis.from_url(url, socket_timeout=5, socket_connect_timeout=5)
+        self.client, self.key = client, key
+        self._generation: int | None = None
+
+    def acquire_process_lock(self) -> bool:
+        return True  # compare-and-set does the job of the file lock
+
+    def release_process_lock(self) -> None:
+        pass
+
+    def prepare(self) -> None:
+        pass
+
+    def exists(self) -> bool:
+        try:
+            return bool(self.client.exists(self.key))
+        except Exception as e:  # connection, auth, timeout
+            raise LedgerStoreError(f"the spend ledger store cannot be reached ({type(e).__name__})") from None
+
+    def read(self) -> dict:
+        try:
+            raw = self.client.get(self.key)
+        except Exception as e:
+            raise LedgerStoreError(f"the spend ledger store cannot be reached ({type(e).__name__})") from None
+        if raw is None:
+            raise LedgerStoreError("the spend ledger record is missing from the store")
+        state, generation = parse_ledger_doc(raw)
+        self._generation = generation or 0
+        return state
+
+    def write(self, state: dict) -> None:
+        expected = self._generation
+        try:
+            with self.client.pipeline() as pipe:
+                pipe.watch(self.key)
+                raw = pipe.get(self.key)
+                current = None if raw is None else (parse_ledger_doc(raw)[1] or 0)
+                if current != expected:
+                    raise LedgerWriteError(
+                        "another process changed the spend ledger record" if raw is not None
+                        else "the spend ledger record disappeared from the store")
+                new = (expected or 0) + 1
+                pipe.multi()
+                pipe.set(self.key, render_ledger_doc(state, new))
+                pipe.execute()
+        except LedgerWriteError:
+            raise
+        except LedgerStoreError as e:
+            raise LedgerWriteError(str(e)) from None
+        except Exception as e:  # WatchError (lost a race), connection errors, timeouts
+            raise LedgerWriteError(f"the spend ledger store write failed ({type(e).__name__})") from None
+        self._generation = new
+
+    def create(self, state: dict) -> None:
+        """Write the first record. Refuses if one already exists."""
+        try:
+            created = self.client.set(self.key, render_ledger_doc(state, 1), nx=True)
+        except Exception as e:
+            raise LedgerWriteError(f"the spend ledger store write failed ({type(e).__name__})") from None
+        if not created:
+            raise LedgerExists(LEDGER_EXISTS_HELP)
+        self._generation = 1
+
+
 @dataclass
 class SpendLedger:
     daily_limit_usd: float
@@ -206,7 +314,7 @@ class SpendLedger:
     _runs: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock)
     # None keeps the ledger in memory only (tests, demo mode: no money involved).
-    store: FileLedgerStore | None = None
+    store: "FileLedgerStore | KeyValueLedgerStore | None" = None
     problem: str | None = None  # why the persisted ledger cannot be used, if it cannot
     recovered_usd: float = 0.0  # open reservations folded into spend at start-up
     # Price every reserved call as if the (dearer) fallback model might serve it.
@@ -218,13 +326,18 @@ class SpendLedger:
         try:
             locked = self.store.acquire_process_lock()
         except OSError as e:
-            self.problem = self._problem_text(e)
+            self.problem = self._problem_text(e, self.store)
             return
         if not locked:
             self.problem = ("Paid runs are paused because another process is using the same "
                             "spend ledger file. Run one server process per ledger.")
             return
-        if not self.store.exists():
+        try:
+            present = self.store.exists()
+        except LedgerStoreError as e:
+            self.problem = self._problem_text(e, self.store)
+            return
+        if not present:
             self.problem = ("The spend ledger has not been set up on this server yet. "
                             "Initialise it (POST /engine/ledger with the API key) before a paid run.")
             return
@@ -239,7 +352,7 @@ class SpendLedger:
                 self._spent += recovered
             self.store.write(self._dump())
         except (LedgerStoreError, OSError) as e:
-            self.problem = self._problem_text(e)
+            self.problem = self._problem_text(e, self.store)
 
     def close(self) -> None:
         """Release the ledger file for another process (tests, clean shutdown)."""
@@ -248,10 +361,13 @@ class SpendLedger:
 
     # ---- persistence --------------------------------------------------------
     @staticmethod
-    def _problem_text(e: Exception) -> str:
-        detail = str(e) if isinstance(e, LedgerStoreError) else f"it could not be saved ({type(e).__name__})"
-        return (f"Paid runs are paused because {detail}. Check the file at the "
-                "SWARMFORGE_SPEND_LEDGER_PATH location before running again.")
+    def _problem_text(e: Exception, store=None) -> str:
+        if isinstance(e, (LedgerStoreError, LedgerWriteError)) and str(e):
+            detail = str(e)
+        else:
+            detail = f"it could not be saved ({type(e).__name__})"
+        hint = getattr(store, "hint", "Check the spend ledger")
+        return f"Paid runs are paused because {detail}. {hint} before running again."
 
     def _load(self, state: dict) -> None:
         self._day, self._spent = state["day"], state["spent"]
@@ -268,7 +384,7 @@ class SpendLedger:
         try:
             self.store.write(self._dump())
         except OSError as e:
-            self.problem = self._problem_text(e)
+            self.problem = self._problem_text(e, self.store)
             if strict:
                 raise LedgerUnavailable(self.problem) from None
 
@@ -287,17 +403,24 @@ class SpendLedger:
         if self.store is None:
             raise LedgerNotUsed("Only live mode keeps a spend ledger on disk; nothing to set up.")
         with self._lock:
-            if self.store.exists():
+            try:
+                present = self.store.exists()
+            except LedgerStoreError as e:
+                raise LedgerWriteError(str(e)) from None
+            if present:
                 raise LedgerExists(LEDGER_EXISTS_HELP)
             if self.problem is not None and "another process" in self.problem:
                 raise LedgerExists(self.problem)
-            self.store.path.parent.mkdir(parents=True, exist_ok=True)
+            self.store.prepare()
             if self.problem is None and self._day:
                 self._roll()  # keep what this process already counted
             else:
                 self._day, self._reserved, self._runs = self._today(), 0.0, 0
                 self._spent = self.daily_limit_usd
-            self.store.write(self._dump())
+            if isinstance(self.store, KeyValueLedgerStore):
+                self.store.create(self._dump())  # atomic: never replaces a record
+            else:
+                self.store.write(self._dump())
             self.problem = None
 
     def _today(self) -> str:
@@ -371,6 +494,8 @@ class SpendLedger:
                 "remaining_usd": round(self.remaining_locked(), 4),
                 "runs_today": self._runs,
                 "persisted": self.store is not None,
+                "store": (None if self.store is None else
+                          "key_value" if isinstance(self.store, KeyValueLedgerStore) else "file"),
                 "usable": self.problem is None,
                 "problem": self.problem,
                 "recovered_at_start_usd": round(self.recovered_usd, 4),
