@@ -78,3 +78,16 @@ A self-improvement loop needs something real to measure. The planned order:
 3. Candidate changes (prompts and settings only, never code) kept only when they
    beat the current version on held-out evaluations **and** a human approves.
    Every version recorded, with one-step rollback and a kill switch.
+
+## Protecting main (owner's step)
+
+`governance/Install-BranchProtection.ps1` sets up a GitHub ruleset on `main`:
+changes only through a pull request whose required checks passed, no
+force-pushes, no deletion, no bypass. Because merging to `main` deploys to
+Render, this stops anything from pushing straight to the live site. It needs
+no approving review, since GitHub won't let you approve your own pull request.
+Run it yourself, signed in to GitHub CLI as the repository admin:
+
+```powershell
+pwsh ./governance/Install-BranchProtection.ps1
+```
