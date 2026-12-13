@@ -1,0 +1,153 @@
+# Example RH-proof-scale verification configuration.
+# Replace every placeholder path, theorem constant, commit, and checker command
+# before running. The configuration is part of the verification evidence.
+
+version: 1
+project_root: /absolute/path/to/lean-project
+
+final_theorems:
+  - module: Mathlib.NumberTheory.RiemannHypothesis
+    name: riemann_hypothesis
+    expected_statement: |
+      RiemannHypothesis
+  - module: Mathlib.NumberTheory.RiemannHypothesis
+    name: generalized_riemann_hypothesis
+    expected_statement: |
+      GeneralizedRiemannHypothesis
+
+allowed_axioms:
+  - propext
+  - Classical.choice
+  - Quot.sound
+
+toolchain:
+  lean_exe: lean
+  lake_exe: lake
+  expected_lean_version: Lean 4.x.x
+  mathlib_commit: 0000000000000000000000000000000000000000
+  env:
+    LEAN_CC: clang
+
+build:
+  jobs: 32
+  timeout_seconds: 259200
+  keep_going: false
+  warnings_as_errors: true
+  resume: true
+  # Preferred for very large projects: write exact Lake module names, one per line.
+  modules_file: verification/modules.txt
+  extra_lake_args: []
+  build_targets: []
+
+statement:
+  # Expected canonical statements may be inline above or stored in a reviewed file.
+  comparators:
+    - token-normalized
+    - lean-expr-dump
+    - external
+  external_command:
+    - /absolute/path/to/statement-comparator
+    - --candidate
+    - '{candidate_file}'
+    - --expected
+    - '{expected_file}'
+
+export:
+  # Use `command` for a raw proof-term exporter. Use `olean-artifact` when the
+  # independent checkers consume compiled Lean artifacts directly.
+  mode: command
+  out_dir: verification/export
+  export_command:
+    - /absolute/path/to/proof-term-exporter
+    - --project
+    - '{project_root}'
+    - --constants-file
+    - '{constants_file}'
+    - --output
+    - '{export_file}'
+  comparator_command:
+    - /absolute/path/to/proof-term-exporter
+    - --project
+    - '{project_root}'
+    - --constants-file
+    - '{constants_file}'
+    - --output
+    - '{rerun_file}'
+    - --compare
+    - '{export_file}'
+
+checkers:
+  - name: lean-official-kernel
+    adapter: lean-kernel
+    language: Lean
+    trusted_base: Lean 4 official kernel
+    command: []
+    required: true
+    timeout_seconds: 259200
+
+  - name: nanoda-independent
+    adapter: command
+    language: C++
+    trusted_base: independent nanoda-style Lean kernel
+    command:
+      - /absolute/path/to/nanoda
+      - '{export_file}'
+    required: true
+    timeout_seconds: 259200
+
+  - name: con-leche-independent
+    adapter: command
+    language: Rust
+    trusted_base: independent con-leche Lean checker
+    command:
+      - /absolute/path/to/con-leche
+      - check
+      - '{export_file}'
+      - --constants
+      - '{constants_file}'
+    required: true
+    timeout_seconds: 259200
+
+  # Optional fourth checker example.
+  - name: custom-audit-checker
+    adapter: command
+    language: OCaml
+    trusted_base: custom independently audited kernel
+    command:
+      - /absolute/path/to/custom-checker
+      - '{export_file}'
+    required: false
+    timeout_seconds: 86400
+
+reproducibility:
+  source_globs:
+    - '**/*.lean'
+    - lakefile.lean
+    - lakefile.toml
+    - lean-toolchain
+    - lake-manifest.json
+  exclude_globs:
+    - '.lake/**'
+    - '.git/**'
+    - 'verification/**'
+    - 'build/**'
+  artifact_globs:
+    - '.lake/build/lib/lean/**/*.olean'
+    - '.lake/build/**/*.c'
+    - '.lake/build/**/*.o'
+  certificate_secret_env: RHVERIFY_CERT_SECRET
+  machine_id: local-machine
+
+report:
+  out_dir: verification/reports
+  formats:
+    - json
+    - markdown
+    - html
+  write_pdf: false
+
+distributed:
+  enabled: false
+  shard_id: 0
+  shard_count: 1
+  coordinator_dir: verification/coordinator

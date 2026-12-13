@@ -35,6 +35,9 @@ jobs:
             echo "Test pass $run of 3"
             python -m pytest
           done
+      - name: Run verification suite (rh_verification_suite) tests
+        working-directory: rh_verification_suite
+        run: python -m unittest discover -s tests -v
       - name: Boot check using Render bind address and startup command
         env:
           PORT: "8000"

@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "suite_version": "0.1.0",
+  "run_id": "20261123-example-run",
+  "machine_id": "machine-a",
+  "project_root": "/absolute/path/to/lean-project",
+  "status": "passed",
+  "config_sha256": "<sha256-of-rh_proof.yaml>",
+  "source_manifest_sha256": "<sha256-of-source-tree-manifest>",
+  "artifact_manifest_sha256": "<sha256-of-final-artifact-manifest>",
+  "certificate_path": "/absolute/path/to/lean-project/verification/runs/20261123-example-run/certificate/verification_certificate.json",
+  "summary": "Compilation succeeded; final theorem axioms are within the configured trusted base; statement identity checks passed; proof export comparator and independent checkers accepted; reproducibility manifests and hash-chained certificate were produced.",
+  "layers": [
+    {
+      "name": "layer0-preflight",
+      "status": "passed",
+      "details": {
+        "expected_lean_version": "Lean 4.x.x",
+        "mathlib_commit": "0000000000000000000000000000000000000000"
+      },
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "name": "layer1-compilation",
+      "status": "passed",
+      "details": {
+        "source_stats": {
+          "lean_files": 175000,
+          "modules": 175000,
+          "lines": 17000000
+        },
+        "artifact_stats": {
+          "file_count": 175000,
+          "manifest_sha256": "<sha256>"
+        }
+      },
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "name": "layer2-axioms",
+      "status": "passed",
+      "details": {
+        "parsed_axioms": {
+          "Mathlib.NumberTheory.RiemannHypothesis.riemann_hypothesis": {
+            "axioms": ["Classical.choice", "Quot.sound", "propext"],
+            "unexpected_axioms": [],
+            "ok": true
+          }
+        }
+      },
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "name": "layer3-statement-identity",
+      "status": "passed",
+      "details": {
+        "comparators": ["external", "lean-expr-dump", "token-normalized"]
+      },
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "name": "layer4-export",
+      "status": "passed",
+      "details": {
+        "export_sha256": "<sha256-of-proof-export>",
+        "source_manifest_sha256": "<sha256-of-source-tree-manifest>",
+        "build_artifact_manifest_sha256": "<sha256-of-build-artifact-manifest>"
+      },
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "name": "layer4-independent-checkers",
+      "status": "passed",
+      "details": {
+        "accepted_checker_names": [
+          "lean-official-kernel",
+          "nanoda-independent",
+          "con-leche-independent"
+        ],
+        "rejected_checker_names": [],
+        "skipped_checker_names": []
+      },
+      "errors": [],
+      "warnings": []
+    },
+    {
+      "name": "layer5-certificate",
+      "status": "passed",
+      "details": {
+        "certificate": {
+          "ok": true,
+          "checks": {
+            "schema_version": true,
+            "report_hash": true,
+            "hash_chain": true,
+            "signature_hmac": true
+          }
+        }
+      },
+      "errors": [],
+      "warnings": []
+    }
+  ]
+}
