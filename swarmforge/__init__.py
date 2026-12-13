@@ -1,5 +1,3 @@
-from .audit import AuditLog
-from .llm import ClaudeLLM, FakeLLM, LLMError
-from .swarm import DEFAULT_EXPERTS, Swarm
+"""SwarmForge Pro: an honest, tested service foundation."""
 
-__all__ = ["AuditLog", "ClaudeLLM", "FakeLLM", "LLMError", "Swarm", "DEFAULT_EXPERTS"]
+__version__ = "3.0.0"

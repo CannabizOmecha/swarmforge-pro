@@ -74,6 +74,8 @@ class ClaudeLLM:
             raise LLMError(f"API error {e.status_code}: {e.message}") from e
         except a.APIConnectionError as e:
             raise LLMError(f"connection error: {e}") from e
+        except Exception as e:  # e.g. TypeError when no credentials are configured
+            raise LLMError(f"client error: {type(e).__name__}") from e
 
         if resp.stop_reason == "refusal":
             cat = getattr(resp.stop_details, "category", None) if resp.stop_details else None
