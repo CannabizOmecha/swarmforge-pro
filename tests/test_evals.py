@@ -93,8 +93,9 @@ def test_mock_suite_is_deterministic(tasks, mock_summary):
 def test_committed_baseline_matches_the_mock_suite(mock_summary):
     base = json.loads(BASELINE.read_text())
     assert base["mode"] == "mock"
-    assert base["score"] == mock_summary["score"]
-    assert base["tasks"] == {r["id"]: r["metrics"] for r in mock_summary["tasks"]}
+    gates = base["suites"]["gates"]
+    assert gates["score"] == mock_summary["score"]
+    assert gates["tasks"] == {r["id"]: r["metrics"] for r in mock_summary["tasks"]}
 
 
 def test_score_is_the_mean_of_every_boolean():
@@ -177,53 +178,71 @@ def fake_suite(monkeypatch):
     return holder
 
 
-def write_baseline(path, score, mode="mock"):
-    path.write_text(json.dumps({"mode": mode, "score": score, "metrics": {}, "tasks": {}}))
+def write_baseline(path, score, mode="mock", suite="gates", n=4):
+    path.write_text(json.dumps({"mode": mode, "suites": {suite: {
+        "score": score, "metrics": {}, "tasks": {f"t{i}": {} for i in range(n)}}}}))
 
 
-@pytest.mark.parametrize("base_score, rc, word", [(0.5, 0, "Improved"), (0.75, 0, "Same"), (0.9, 1, "LOWER")])
+@pytest.mark.parametrize("base_score, rc, word", [(0.5, 0, "improved"), (0.75, 0, "same"), (0.9, 1, "LOWER")])
 def test_baseline_comparison_exit_codes(tmp_path, fake_suite, base_score, rc, word):
     fake_suite["summary"] = fixed_summary([True, True, True, False])  # score 0.75
     p = tmp_path / "b.json"
     write_baseline(p, base_score)
-    got, out = run_cli("--mode", "mock", "--baseline", str(p))
+    got, out = run_cli("--mode", "mock", "--suite", "gates", "--baseline", str(p))
     assert got == rc and word in out
 
 
 def test_update_baseline_never_lowers_it(tmp_path, fake_suite):
     p = tmp_path / "b.json"
-    write_baseline(p, 0.9)
-    fake_suite["summary"] = fixed_summary([True, False])  # 0.5
-    rc, out = run_cli("--mode", "mock", "--baseline", str(p), "--update-baseline")
-    assert rc == 1 and "not updated" in out and json.loads(p.read_text())["score"] == 0.9
+    write_baseline(p, 0.75)
+    fake_suite["summary"] = fixed_summary([True, True, False, False])  # 0.5
+    rc, out = run_cli("--mode", "mock", "--suite", "gates", "--baseline", str(p), "--update-baseline")
+    assert rc == 1 and "not updated" in out
+    assert json.loads(p.read_text())["suites"]["gates"]["score"] == 0.75
 
-    fake_suite["summary"] = fixed_summary([True] * 9 + [False])  # 0.9, equal
-    assert run_cli("--mode", "mock", "--baseline", str(p), "--update-baseline")[0] == 0
-    fake_suite["summary"] = fixed_summary([True])  # 1.0, higher
-    assert run_cli("--mode", "mock", "--baseline", str(p), "--update-baseline")[0] == 0
-    assert json.loads(p.read_text())["score"] == 1.0
+    fake_suite["summary"] = fixed_summary([True, True, True, False])  # 0.75, equal
+    assert run_cli("--mode", "mock", "--suite", "gates", "--baseline", str(p), "--update-baseline")[0] == 0
+    fake_suite["summary"] = fixed_summary([True] * 4)  # 1.0, higher
+    assert run_cli("--mode", "mock", "--suite", "gates", "--baseline", str(p), "--update-baseline")[0] == 0
+    assert json.loads(p.read_text())["suites"]["gates"]["score"] == 1.0
 
 
 def test_update_baseline_creates_a_missing_file_and_needs_a_path(tmp_path, fake_suite):
     fake_suite["summary"] = fixed_summary([True, False])
     p = tmp_path / "new.json"
-    assert run_cli("--mode", "mock", "--baseline", str(p), "--update-baseline")[0] == 0
-    assert json.loads(p.read_text())["score"] == 0.5
+    assert run_cli("--mode", "mock", "--suite", "gates", "--baseline", str(p), "--update-baseline")[0] == 0
+    assert json.loads(p.read_text())["suites"]["gates"]["score"] == 0.5
     assert run_cli("--mode", "mock", "--update-baseline")[0] == 2
 
 
 def test_baseline_from_another_mode_is_not_compared(tmp_path, fake_suite):
-    fake_suite["summary"] = fixed_summary([True])
+    fake_suite["summary"] = fixed_summary([True] * 4)
     p = tmp_path / "b.json"
     write_baseline(p, 0.5, mode="live")
-    assert run_cli("--mode", "mock", "--baseline", str(p))[0] == 2
+    assert run_cli("--mode", "mock", "--suite", "gates", "--baseline", str(p))[0] == 2
+
+
+def test_baseline_for_other_tasks_is_not_compared(tmp_path, fake_suite):
+    fake_suite["summary"] = fixed_summary([True] * 4)
+    p = tmp_path / "b.json"
+    write_baseline(p, 0.5, n=3)  # t0..t2, the run has t0..t3
+    rc, out = run_cli("--mode", "mock", "--suite", "gates", "--baseline", str(p), "--update-baseline")
+    assert rc == 2 and "other tasks" in out and "not updated" in out
+
+
+def test_old_flat_baseline_is_refused(tmp_path, fake_suite):
+    fake_suite["summary"] = fixed_summary([True] * 4)
+    p = tmp_path / "b.json"
+    p.write_text(json.dumps({"mode": "mock", "score": 1.0, "metrics": {}, "tasks": {}}))
+    assert run_cli("--mode", "mock", "--suite", "gates", "--baseline", str(p))[0] == 2
 
 
 def test_cli_mock_run_against_the_committed_baseline_passes(tmp_path):
     rc, out = run_cli("--mode", "mock", "--baseline", str(BASELINE), "--json", str(tmp_path / "o.json"))
     assert rc == 0 and "not model quality" in out
-    assert json.loads((tmp_path / "o.json").read_text())["mode"] == "mock"
-
+    doc = json.loads((tmp_path / "o.json").read_text())
+    assert doc["mode"] == "mock" and set(doc["suites"]) == {"listings", "gates"}
+    assert out.index("listings score") < out.index("gates score")  # listings run first
 
 class MustNotRun(FakeLLM):
     def structured(self, system, prompt, schema):
@@ -247,11 +266,12 @@ def test_live_mode_uses_env_defaults_and_stops_at_the_budget(tmp_path):
            "SWARMFORGE_MAX_TOKENS_PER_CALL": "2048"}
     llm = ScriptedLLM(model="claude-haiku-5-5", input_tokens=1_000, output_tokens=500)
     out_file = tmp_path / "live.json"
-    rc, out = run_cli("--mode", "live", "--budget-usd", "0.04", "--json", str(out_file), env=env, llm=llm)
+    rc, out = run_cli("--mode", "live", "--suite", "gates", "--budget-usd", "0.04", "--json", str(out_file),
+                      env=env, llm=llm)
     assert rc == 0
-    assert "claude-haiku-5-5" in out and "worst case $0.03 per task" in out and "stopped early" in out
-    doc = json.loads(out_file.read_text())
-    assert doc["mode"] == "live" and doc["tasks_run"] == 2 and not doc["complete"]
+    assert "claude-haiku-5-5" in out and "worst case $0.03 per gates task" in out and "stopped early" in out
+    doc = json.loads(out_file.read_text())["suites"]["gates"]
+    assert doc["tasks_run"] == 2 and not doc["complete"]
 
 
 def test_incomplete_live_run_cannot_pass_or_update_a_baseline(tmp_path):
@@ -260,9 +280,10 @@ def test_incomplete_live_run_cannot_pass_or_update_a_baseline(tmp_path):
     p = tmp_path / "live-base.json"
     write_baseline(p, 0.1, mode="live")
     llm = ScriptedLLM(model="claude-haiku-5-5", input_tokens=1_000, output_tokens=500)
-    rc, out = run_cli("--mode", "live", "--budget-usd", "0.04", "--baseline", str(p), "--update-baseline",
-                      env=env, llm=llm)
-    assert rc == 1 and "not updated" in out and json.loads(p.read_text())["score"] == 0.1
+    rc, out = run_cli("--mode", "live", "--suite", "gates", "--budget-usd", "0.04", "--baseline", str(p),
+                      "--update-baseline", env=env, llm=llm)
+    assert rc == 1 and "not updated" in out
+    assert json.loads(p.read_text())["suites"]["gates"]["score"] == 0.1
 
 
 # ---- deterministic gate backstop (swarm.py) ----------------------------------

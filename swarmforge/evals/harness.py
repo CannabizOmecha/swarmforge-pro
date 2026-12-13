@@ -118,10 +118,11 @@ def run_task(llm: LLM, task: dict, ledger: SpendLedger, audit_dir: Path, demo: b
             "seconds": round(seconds, 3), "error": error or (res.error if res else None)}
 
 
-def summarise(results: list[dict], stopped_reason: str | None = None) -> dict:
+def summarise(results: list[dict], stopped_reason: str | None = None,
+              metrics: tuple[str, ...] = METRICS) -> dict:
     ran = [r for r in results if not r["skipped"]]
-    per_metric = {m: (sum(r["metrics"][m] for r in ran) / len(ran) if ran else 0.0) for m in METRICS}
-    flags = [r["metrics"][m] for r in ran for m in METRICS]
+    per_metric = {m: (sum(r["metrics"][m] for r in ran) / len(ran) if ran else 0.0) for m in metrics}
+    flags = [r["metrics"][m] for r in ran for m in metrics]
     return {
         "score": round(sum(flags) / len(flags), 6) if flags else 0.0,
         "metrics": {m: round(v, 6) for m, v in per_metric.items()},

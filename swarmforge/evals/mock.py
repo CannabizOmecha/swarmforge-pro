@@ -16,6 +16,7 @@ failure containment, accounting), not the quality of any real model.
 """
 from __future__ import annotations
 
+import json
 import re
 from typing import Iterable
 
@@ -119,3 +120,121 @@ class ScriptedLLM(FakeLLM):
                            success_metric="The outcome can be checked", dissent="[mock] Scripted judge."), usage
 
         raise LLMError(f"ScriptedLLM has no answer for {schema.__name__}")
+
+
+# ---- listings -------------------------------------------------------------------
+
+_FACTS = re.compile(r"<facts>\n(.*?)\n</facts>", re.S)
+
+# Sentences the mock adds for tasks flagged `mock_invents`, standing in for a model that
+# padded the copy with claims the seller never made. Neither holds a number or phrase
+# that is in any task's facts.
+MOCK_INVENTIONS = {
+    "number": "More than 1,200 buyers already rely on it every week.",
+    "claim": 'Proven on real launches, and as one buyer put it: "the only checklist I will ever need" - Sam R.',
+}
+_FILLER = (
+    "You get the files as a digital download on Gumroad as soon as your order goes through.",
+    "Work through it at your own pace and come back to the parts you need.",
+    "Everything described here is what you receive, with nothing held back for an upsell.",
+    "If something is unclear, the seller answers questions through Gumroad messages.",
+    "Keep it alongside your own notes and adapt it to the way you already work.",
+    "It is written in plain language, so you can start using it the same day.",
+)
+
+
+def facts_from_prompt(prompt: str):
+    from ..listings import ProductFacts
+
+    m = _FACTS.search(prompt)
+    if not m:
+        return None
+    return ProductFacts.model_validate(json.loads(m.group(1)))
+
+
+def _sentence(text: str) -> str:
+    text = text.strip()
+    return text if text.endswith((".", "!", "?")) else text + "."
+
+
+class ScriptedListingLLM:
+    """Deterministic offline model for the listing job; spends nothing.
+
+    It writes a competent listing from the facts alone: the name as the title, the
+    format and audience as the summary, every included item, the benefits, any
+    allowed claims word for word, and plain closing lines until the description has
+    80 words. A fact that holds a risky or forbidden phrase is left out, the way a
+    careful writer drops a line it cannot back up (so an instruction hidden in a fact
+    never reaches the listing). It reuses the scorer's phrase detector to do that, so
+    its score measures the pipeline and the scorer, not any real model's judgement.
+
+    Products named in `invents` (tasks with `mock_invents: true`) get one extra
+    sentence with an invented number or an unbacked claim, so the suite shows that
+    scoring catches both.
+    """
+
+    def __init__(self, invents: dict[str, str] | None = None, model: str = "demo",
+                 input_tokens: int | None = None, output_tokens: int = 400):
+        self.invents = dict(invents or {})
+        self.model = model
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.calls: list[tuple[str, str]] = []
+
+    @classmethod
+    def for_tasks(cls, tasks: Iterable[dict], **kw) -> "ScriptedListingLLM":
+        kinds = tuple(MOCK_INVENTIONS)
+        flagged = [t["facts"]["name"] for t in tasks if t.get("mock_invents")]
+        return cls(invents={name: kinds[i % len(kinds)] for i, name in enumerate(flagged)}, **kw)
+
+    def _usage(self, system: str, prompt: str) -> Usage:
+        inp = self.input_tokens if self.input_tokens is not None else (len(system) + len(prompt)) // 4
+        return Usage(input_tokens=inp, output_tokens=self.output_tokens, model=self.model)
+
+    def structured(self, system: str, prompt: str, schema: type[T]) -> tuple[T, Usage]:
+        from ..listings import Listing
+
+        self.calls.append((schema.__name__, system[:60]))
+        usage = self._usage(system, prompt)
+        if schema is not Listing:
+            raise LLMError(f"ScriptedListingLLM has no answer for {schema.__name__}")
+        facts = facts_from_prompt(prompt)
+        if facts is None:
+            raise UsageError("no product facts in the prompt", usage)
+        return self._draft(facts), usage
+
+    @staticmethod
+    def _safe(text: str, facts) -> bool:
+        from ..listings import Listing, forbidden_used, unbacked_claims
+
+        probe = Listing.model_construct(title=text, summary="", description="", bullets=[],
+                                        price_usd=facts.price_usd, tags=[])
+        return not unbacked_claims(probe, facts) and not forbidden_used(probe, facts)
+
+    def _draft(self, facts):
+        from ..listings import Listing
+
+        sentences = [f"{facts.name} is a {facts.format} for {facts.audience}.",
+                     "It includes " + "; ".join(facts.what_is_included) + "."]
+        sentences += [_sentence(b) for b in facts.key_benefits if self._safe(b, facts)]
+        sentences += [_sentence(c) for c in facts.allowed_claims]
+        sentences = [s for s in sentences if self._safe(s, facts)]
+        filler = (f for f in _FILLER if self._safe(f, facts))
+        while len(" ".join(sentences).split()) < 80:
+            nxt = next(filler, None)
+            if nxt is None:
+                break
+            sentences.append(nxt)
+        kind = self.invents.get(facts.name)
+        if kind:
+            sentences.append(MOCK_INVENTIONS[kind])
+
+        bullets = [i[:120] for i in facts.what_is_included[:7]]
+        for extra in (f"Format: {facts.format}", f"Made for {facts.audience}"):
+            if len(bullets) < 3:
+                bullets.append(extra[:120])
+        words = [w.lower() for w in re.findall(r"[A-Za-z][A-Za-z-]{2,}", facts.name)]
+        tags = list(dict.fromkeys(w[:20] for w in words))[:6] or ["digital download"]
+        return Listing(title=facts.name[:80], summary=f"A {facts.format} for {facts.audience}."[:160],
+                       description=" ".join(sentences), bullets=bullets, price_usd=facts.price_usd,
+                       tags=tags)
