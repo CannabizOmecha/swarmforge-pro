@@ -71,3 +71,4 @@ class RunResult(BaseModel):
     error: str | None = None
     decided_by: Literal["swarm", "human"] = "swarm"
     demo: bool = Field(default=False, description="True when produced by the offline demo model")
+    approval_reason: str | None = Field(default=None, description="Why the run waits for a person, if it does")
