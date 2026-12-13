@@ -49,6 +49,21 @@ class Settings(BaseModel):
     # Interactive /docs page. Unset means on everywhere except production.
     enable_docs: bool | None = None
 
+    # ---- expert swarm engine (off unless chosen) --------------------------
+    # off: no runs. demo: offline test model, no cost, output labelled demo.
+    # live: real Claude calls; also needs ANTHROPIC_API_KEY in the environment.
+    engine: Literal["off", "demo", "live"] = "off"
+    model: str = Field(default="claude-opus-5-5", pattern=r"^claude-[a-z0-9-]{1,60}$")
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    # Token ceiling for each model call (thinking included).
+    max_tokens_per_call: int = Field(default=16_000, ge=2_048, le=64_000)
+    # Hard daily ceiling, in US dollars, on estimated model spend (UTC day).
+    daily_spend_limit_usd: float = Field(default=5.0, ge=0.0, le=1_000.0)
+    # Re-run a declined call on another model inside the same request.
+    refusal_fallback: bool = True
+    audit_path: str = Field(default="audit/log.jsonl", min_length=1, max_length=255)
+    max_stored_runs: int = Field(default=100, ge=1, le=1_000)
+
     @field_validator("api_key")
     @classmethod
     def _key_strength(cls, value: SecretStr | None) -> SecretStr | None:
@@ -107,12 +122,14 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         value = source[key].strip()
         if name == "allowed_origins":
             raw[name] = tuple(o.strip() for o in value.split(",") if o.strip())
-        elif name == "enable_docs":
+        elif name in ("enable_docs", "refusal_fallback"):
             if value.lower() not in _BOOL:
                 raise ConfigError(f"{key} must be true or false")
             raw[name] = _BOOL[value.lower()]
         elif name == "log_level":
             raw[name] = value.upper()
+        elif name in ("engine", "effort", "model"):
+            raw[name] = value.lower()
         else:
             raw[name] = value
     try:

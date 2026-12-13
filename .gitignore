@@ -5,3 +5,5 @@ __pycache__/
 venv/
 .env
 .env.*
+# Local audit logs written by the swarm engine
+audit/

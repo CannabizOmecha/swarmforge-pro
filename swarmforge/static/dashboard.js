@@ -24,6 +24,7 @@ function show(id, result) {
 
 async function refresh() {
   show("health", await call("/readyz"));
+  show("engine", await call("/engine"));
   show("agents", await call("/agents"));
   show("revenue", await call("/revenue"));
 }
@@ -31,14 +32,35 @@ async function refresh() {
 document.getElementById("deploy").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   button.disabled = true;
+  show("deployResult", await call("/deploy", {
+    method: "POST",
+    headers: keyHeaders(),
+    body: JSON.stringify({ dry_run: true }),
+  }));
+  button.disabled = false;
+});
+
+function keyHeaders() {
   const key = document.getElementById("key").value;
   const headers = { "Content-Type": "application/json" };
   if (key) headers["X-API-Key"] = key;
-  show("deployResult", await call("/deploy", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ dry_run: true }),
-  }));
+  return headers;
+}
+
+document.getElementById("startRun").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  const goal = document.getElementById("goal").value;
+  let result = await call("/runs", { method: "POST", headers: keyHeaders(), body: JSON.stringify({ goal }) });
+  show("runResult", result);
+  // Poll every 3 seconds for up to 15 minutes while the run is in progress.
+  const id = result.body && result.body.id;
+  for (let i = 0; id && result.status < 300 && result.body.status === "running" && i < 300; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    result = await call(`/runs/${encodeURIComponent(id)}`, { headers: keyHeaders() });
+    show("runResult", result);
+  }
+  show("engine", await call("/engine"));
   button.disabled = false;
 });
 
