@@ -13,7 +13,7 @@ import uuid
 from collections import OrderedDict
 
 from .audit import AuditLog
-from .budget import BudgetExceeded, SpendLedger
+from .budget import BudgetExceeded, FileLedgerStore, LedgerExists, SpendLedger
 from .config import Settings
 from .llm import LLM, ClaudeLLM, FakeLLM
 from .schemas import RunResult, RunStatus
@@ -48,10 +48,12 @@ class RunManager:
         self.settings = settings
         self.mode = settings.engine
         self.reason: str | None = None
+        # Only live mode spends money, so only live mode keeps its ledger on disk.
         self.ledger = SpendLedger(
             daily_limit_usd=settings.daily_spend_limit_usd,
             model=settings.model,
             max_tokens_per_call=settings.max_tokens_per_call,
+            store=FileLedgerStore(settings.spend_ledger_path) if self.mode == "live" else None,
         )
         self.swarm: Swarm | None = None
         self._runs: OrderedDict[str, RunResult] = OrderedDict()
@@ -87,7 +89,7 @@ class RunManager:
         return {
             "mode": self.mode,
             "available": self.available,
-            "reason": self.reason,
+            "reason": self.reason or self.ledger.problem,
             "model": self.settings.model if self.mode == "live" else ("demo" if self.mode == "demo" else None),
             "effort": self.settings.effort if self.mode == "live" else None,
             "experts": [e.name for e in (self.swarm.experts if self.swarm else DEFAULT_EXPERTS)],
@@ -95,6 +97,15 @@ class RunManager:
             "budget": self.ledger.snapshot(),
             "audit_intact": self.swarm.audit.verify() if self.swarm else None,
         }
+
+    def initialise_ledger(self) -> dict[str, object]:
+        """Create the on-disk spend ledger (live mode). Refuses to overwrite one."""
+        if self.ledger.store is None:
+            raise LedgerExists("Only live mode keeps a spend ledger on disk; nothing to set up.")
+        with self._lock:
+            self.ledger.initialise()
+        logger.info("spend ledger initialised", extra={"setting": "spend_ledger_path"})
+        return self.ledger.snapshot()
 
     # ---- runs ------------------------------------------------------------
     def start(self, goal: str) -> RunResult:
@@ -104,7 +115,8 @@ class RunManager:
         with self._lock:
             if self._active is not None:
                 raise EngineBusy("Another run is still in progress. Try again when it finishes.")
-            reserved = self.ledger.reserve(self.swarm.calls_per_run)  # may raise BudgetExceeded
+            # may raise BudgetExceeded, or LedgerUnavailable when the on-disk ledger cannot be trusted
+            reserved = self.ledger.reserve(self.swarm.calls_per_run)
             run_id = uuid.uuid4().hex[:12]
             placeholder = RunResult(id=run_id, goal=goal, status=RunStatus.running, proposals=[],
                                     demo=self.swarm.demo)

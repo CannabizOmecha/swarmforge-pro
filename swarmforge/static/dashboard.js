@@ -64,4 +64,12 @@ document.getElementById("startRun").addEventListener("click", async (event) => {
   button.disabled = false;
 });
 
+document.getElementById("initLedger").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  show("ledgerResult", await call("/engine/ledger", { method: "POST", headers: keyHeaders() }));
+  show("engine", await call("/engine"));
+  button.disabled = false;
+});
+
 refresh();

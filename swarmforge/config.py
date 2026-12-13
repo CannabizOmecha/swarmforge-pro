@@ -62,6 +62,9 @@ class Settings(BaseModel):
     # Re-run a declined call on another model inside the same request.
     refusal_fallback: bool = True
     audit_path: str = Field(default="audit/log.jsonl", min_length=1, max_length=255)
+    # Where live mode keeps today's spend so a restart does not reset the cap.
+    # Point it at a persistent disk where the host has one.
+    spend_ledger_path: str = Field(default="state/spend-ledger.json", min_length=1, max_length=255)
     max_stored_runs: int = Field(default=100, ge=1, le=1_000)
 
     @field_validator("api_key")

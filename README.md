@@ -16,6 +16,7 @@ server actually knows; nothing is simulated.
 | GET | `/revenue` | `null` until a real revenue data source is connected |
 | POST | `/deploy` | Needs `X-API-Key`. Returns 501: agent runs are not built yet |
 | GET | `/engine` | Expert swarm status: mode, model, today's spend and limit, audit check |
+| POST | `/engine/ledger` | Needs `X-API-Key`. Sets up the on-disk spend ledger (live mode); never replaces one |
 | POST | `/runs` | Needs `X-API-Key`. Starts a swarm run in the background; returns 202 and a run id |
 | GET | `/runs/{id}` | Needs `X-API-Key`. Run progress and result |
 | POST | `/runs/{id}/decision` | Needs `X-API-Key`. Approve or reject a plan that waits for a person |
@@ -46,6 +47,7 @@ All errors share one shape:
 | `SWARMFORGE_DAILY_SPEND_LIMIT_USD` | `5.0` | Daily cap on estimated model spend (UTC day) |
 | `SWARMFORGE_REFUSAL_FALLBACK` | `true` | Re-run a declined call on another model in the same request |
 | `SWARMFORGE_AUDIT_PATH` | `audit/log.jsonl` | Hash-chained audit log of runs and decisions |
+| `SWARMFORGE_SPEND_LEDGER_PATH` | `state/spend-ledger.json` | Live mode's record of today's spend; put it on a persistent disk if the host has one |
 | `SWARMFORGE_MAX_STORED_RUNS` | `100` | Oldest runs are dropped from memory past this |
 | `ANTHROPIC_API_KEY` | unset | Needed only for `live`; without it the engine reports itself unavailable |
 
@@ -67,9 +69,18 @@ Safety rails:
   full token allowance) is reserved against today's limit; the run is refused
   with 429 if it doesn't fit. Actual usage is charged after each call, and calls
   served by a fallback model, or by a model with no known price, are charged at
-  the most expensive current rate. The ledger lives in memory, so a restart
-  resets it (Render's free plan sleeps when idle). **Set a spend limit in the
-  Anthropic Console as the hard backstop.**
+  the most expensive current rate.
+- **The cap survives restarts, and fails closed.** In live mode the ledger is
+  saved to `SWARMFORGE_SPEND_LEDGER_PATH` after every change (atomic replace,
+  fsync, SHA-256 checksum). A reservation still open when the server stopped is
+  counted as spent. If the file is missing, damaged or can't be written, paid
+  runs pause (503 `spend_ledger_unavailable`) until a person looks; a missing
+  file is created only by **Set up spend ledger** on the dashboard (or
+  `POST /engine/ledger`), and a damaged one is never overwritten.
+  Render's free plan wipes the disk on every restart, so there the ledger has
+  to be set up again after each restart before the next paid run. A Render
+  persistent disk (paid plans) avoids that. **Set a spend limit in the
+  Anthropic Console as well: it is the one cap this code cannot reset.**
 - Every model output is validated against a schema; failures are contained per
   expert and still charged.
 - Runs, results and human decisions go to a hash-chained audit log; `/engine`

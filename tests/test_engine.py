@@ -330,3 +330,133 @@ def test_stored_runs_are_bounded(tmp_path):
         engine.wait_idle()
     assert c.get(f"/runs/{ids[0]}", headers=H).status_code == 404
     assert c.get(f"/runs/{ids[2]}", headers=H).status_code == 200
+
+
+# ---- spend cap that survives restarts (live mode) ------------------------------
+
+from swarmforge.budget import FileLedgerStore, LedgerExists, LedgerUnavailable  # noqa: E402
+
+OPUS = dict(daily_limit_usd=5.0, model="claude-opus-5-5", max_tokens_per_call=2_048)
+
+
+def ready_ledger(path, **kw):
+    ledger = SpendLedger(**{**OPUS, **kw}, store=FileLedgerStore(path))
+    ledger.initialise()
+    return ledger
+
+
+def test_missing_ledger_file_blocks_paid_runs_until_initialised(tmp_path):
+    path = tmp_path / "state" / "ledger.json"
+    ledger = SpendLedger(**OPUS, store=FileLedgerStore(path))
+    assert ledger.snapshot()["usable"] is False and "not been set up" in ledger.problem
+    with pytest.raises(LedgerUnavailable):
+        ledger.reserve(1)
+    ledger.initialise()
+    assert path.exists() and ledger.reserve(1) > 0
+    with pytest.raises(LedgerExists):
+        ledger.initialise()
+
+
+def test_spend_survives_a_restart(tmp_path):
+    path = tmp_path / "ledger.json"
+    first = ready_ledger(path)
+    share = first.per_call_reservation()
+    first.reserve(1)
+    first.charge(Usage(output_tokens=100_000, model="claude-opus-5-5"), share)
+    second = SpendLedger(**OPUS, store=FileLedgerStore(path))
+    snap = second.snapshot()
+    assert snap["usable"] and snap["spent_usd"] == pytest.approx(2.0) and snap["runs_today"] == 1
+    assert snap["recovered_at_start_usd"] == 0
+
+
+def test_reservation_open_at_a_crash_counts_as_spent(tmp_path):
+    path = tmp_path / "ledger.json"
+    first = ready_ledger(path)
+    held = first.reserve(2)  # the process "dies" here, mid-run
+    second = SpendLedger(**OPUS, store=FileLedgerStore(path))
+    snap = second.snapshot()
+    assert snap["spent_usd"] == pytest.approx(held, abs=1e-4) and snap["reserved_usd"] == 0
+    assert snap["recovered_at_start_usd"] == pytest.approx(held, abs=1e-4)
+    # and the recovery was written, so a second restart does not count it twice
+    assert SpendLedger(**OPUS, store=FileLedgerStore(path)).snapshot()["spent_usd"] == pytest.approx(held, abs=1e-4)
+
+
+@pytest.mark.parametrize("damage", [
+    lambda p: p.write_text("{not json"),
+    lambda p: p.write_text(p.read_text().replace('"spent": 0.0', '"spent": -1.0')),
+    lambda p: p.write_text(json.dumps({**json.loads(p.read_text()), "state": {
+        "day": "2026-12-13", "spent": 0.0, "reserved": 0.0, "runs": 0, "x": 1}})),
+    lambda p: p.write_text(""),
+])
+def test_damaged_ledger_fails_closed_and_is_left_untouched(tmp_path, damage):
+    path = tmp_path / "ledger.json"
+    ready_ledger(path)
+    damage(path)
+    before = path.read_bytes()
+    ledger = SpendLedger(**OPUS, store=FileLedgerStore(path))
+    assert ledger.snapshot()["usable"] is False
+    with pytest.raises(LedgerUnavailable):
+        ledger.reserve(1)
+    with pytest.raises(LedgerExists):
+        ledger.initialise()  # a damaged ledger is never silently replaced
+    assert path.read_bytes() == before
+
+
+def test_failed_write_refuses_the_run_and_keeps_charges(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.json"
+    ledger = ready_ledger(path)
+    share = ledger.per_call_reservation()
+    ledger.reserve(1)
+
+    def broken_write(self, state):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(FileLedgerStore, "write", broken_write)
+    ledger.charge(Usage(output_tokens=50_000, model="claude-opus-5-5"), share)
+    snap = ledger.snapshot()
+    assert snap["spent_usd"] == pytest.approx(1.0)  # the charge is kept in memory
+    assert snap["usable"] is False and "OSError" in snap["problem"]
+    with pytest.raises(LedgerUnavailable):
+        ledger.reserve(1)
+
+
+def test_failed_write_on_reserve_rolls_back(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.json"
+    ledger = ready_ledger(path)
+    monkeypatch.setattr(FileLedgerStore, "write", lambda self, state: (_ for _ in ()).throw(OSError()))
+    with pytest.raises(LedgerUnavailable):
+        ledger.reserve(1)
+    snap = ledger.snapshot()
+    assert snap["reserved_usd"] == 0 and snap["runs_today"] == 0
+
+
+def test_ledger_write_is_atomic_and_checksummed(tmp_path):
+    path = tmp_path / "ledger.json"
+    ready_ledger(path)
+    doc = json.loads(path.read_text())
+    assert set(doc) == {"version", "state", "sha256"} and len(doc["sha256"]) == 64
+    assert [p.name for p in tmp_path.iterdir()] == ["ledger.json"]  # no temp files left behind
+
+
+def test_live_engine_needs_initialised_ledger_and_keeps_it_across_restarts(tmp_path):
+    ledger_path = tmp_path / "state" / "ledger.json"
+    cfg = dict(engine="live", spend_ledger_path=str(ledger_path))
+    c, engine = api(tmp_path, llm=FakeLLM(), **cfg)
+    r = c.post("/runs", json={"goal": "a"}, headers=H)
+    assert r.status_code == 503 and r.json()["error"]["code"] == "spend_ledger_unavailable"
+    assert c.post("/engine/ledger").status_code == 401  # needs the API key
+    assert c.post("/engine/ledger", headers=H).status_code == 201
+    assert c.post("/engine/ledger", headers=H).status_code == 409
+    rid = c.post("/runs", json={"goal": "a"}, headers=H).json()["id"]
+    assert wait_for(c, rid, engine)["status"] == "completed"
+    # "restart": a new app and engine reading the same file
+    c2, _ = api(tmp_path, llm=FakeLLM(), **cfg)
+    budget = c2.get("/engine").json()["budget"]
+    assert budget["persisted"] and budget["usable"] and budget["runs_today"] == 1
+
+
+def test_demo_mode_keeps_its_ledger_in_memory(tmp_path):
+    c, engine = api(tmp_path, engine="demo", spend_ledger_path=str(tmp_path / "x.json"))
+    assert c.get("/engine").json()["budget"]["persisted"] is False
+    assert c.post("/engine/ledger", headers=H).status_code == 409
+    assert not (tmp_path / "x.json").exists()

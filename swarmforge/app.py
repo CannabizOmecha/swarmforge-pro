@@ -28,6 +28,7 @@ from .config import Settings, load_settings, unknown_settings
 from .logs import configure_logging
 from .middleware import GuardMiddleware
 from .ratelimit import TokenBucketLimiter
+from .budget import LedgerExists, LedgerUnavailable
 from .runs import (BudgetExceeded, DecisionConflict, EngineBusy, EngineUnavailable, RunManager,
                    RunNotFound)
 from .schemas import RunResult
@@ -193,6 +194,17 @@ def create_app(settings: Settings | None = None, engine: RunManager | None = Non
     def engine_status() -> dict[str, object]:
         return engine.status()
 
+    @app.post("/engine/ledger", status_code=201, dependencies=[Depends(require_api_key)])
+    def initialise_ledger() -> dict[str, object]:
+        """Create the on-disk spend ledger. Never overwrites an existing one."""
+        try:
+            return engine.initialise_ledger()
+        except LedgerExists as e:
+            raise ApiError(409, "ledger_exists", str(e))
+        except OSError as e:
+            raise ApiError(503, "spend_ledger_unavailable",
+                           f"The spend ledger could not be created ({type(e).__name__}).")
+
     @app.get("/revenue")
     def revenue() -> dict[str, object]:
         return {
@@ -239,6 +251,8 @@ def create_app(settings: Settings | None = None, engine: RunManager | None = Non
             raise ApiError(409, "engine_busy", str(e))
         except BudgetExceeded as e:
             raise ApiError(429, "budget_exhausted", str(e))
+        except LedgerUnavailable as e:
+            raise ApiError(503, "spend_ledger_unavailable", str(e))
         except ValueError as e:
             raise ApiError(422, "invalid_request", str(e))
 
