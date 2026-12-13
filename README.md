@@ -50,6 +50,12 @@ An invalid value stops the app at startup instead of running with a guess.
   On Render, with the default of 0, every visitor arrives from Render's proxy and so shares one
   rate-limit bucket. Before relying on per-visitor limits, confirm the proxy chain on the live
   service and set `SWARMFORGE_TRUSTED_PROXY_HOPS` to match.
+  To check: each access log line carries `forwarded_hops` (how many X-Forwarded-For
+  entries arrived), `client_bucket` (the rate-limit key) and `peer_bucket` (the address
+  uvicorn reports), as short keyed hashes that cannot be turned back into IP addresses.
+  Visitors from different places should show different `client_bucket` values; if
+  `client_bucket` and `peer_bucket` disagree for ordinary visits, the hop setting is
+  picking a proxy instead of the visitor.
 - Structured logs use an allowlist of fields and omit exception messages to reduce accidental secret/PII leakage.
 - Unhandled errors return a plain 500 with no internals; exception type is logged without exception text.
 - Every runtime dependency pinned (top-level and transitive), pinned Python (`.python-version`),
