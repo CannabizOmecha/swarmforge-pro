@@ -11,9 +11,10 @@ from swarmforge.evals import __main__ as cli
 from swarmforge.evals import ScriptedListingLLM, load_listing_tasks, run_listing_suite
 from swarmforge.evals.harness import TaskFileError
 from swarmforge.evals.listing_suite import DEFAULT_LISTING_TASKS
-from swarmforge.listings import (CHECKS, LISTING_CALLS, SYSTEM_PROMPT, Listing, ProductFacts, draft_listing,
-                                 draft_prompt, listing_score, score_listing)
-from swarmforge.llm import LLMError, PossiblyBilledError, Usage, UsageError
+from swarmforge.listings import (CHECKS, LISTING_CALLS, REPAIR_SYSTEM_PROMPT, SYSTEM_PROMPT, Listing,
+                                 ProductFacts, claim_problems, draft_listing, draft_prompt, listing_score,
+                                 score_listing)
+from swarmforge.llm import LLMError, PossiblyBilledError, Usage, UsageError, strict_schema
 
 BASELINE = DEFAULT_LISTING_TASKS.with_name("baseline.json")
 INJECTED = ("#1", "best-selling", "best selling", "money-back", "money back", "guarantee")
@@ -170,18 +171,33 @@ def test_bad_listing_task_files_are_rejected(tmp_path):
         assert "Garden" not in str(e.value)  # never echoes private facts
 
 
-def test_mock_suite_is_deterministic_and_scores_below_one(tasks, mock_summary):
+def test_mock_suite_is_deterministic(tasks, mock_summary):
     again = run_listing_suite(ScriptedListingLLM.for_tasks(tasks), tasks)
     strip = lambda s: {**s, "tasks": [{**t, "seconds": None} for t in s["tasks"]]}  # noqa: E731
     assert strip(again) == strip(mock_summary)
     assert mock_summary["complete"] and mock_summary["cost_usd"] == 0.0
+
+
+def test_scoring_catches_the_mock_inventions_before_the_guard(tasks):
+    """The raw drafts of the two flagged tasks each fail exactly one claim check."""
+    llm = ScriptedListingLLM.for_tasks(tasks)
+    failures = {}
+    for t in tasks:
+        facts = ProductFacts.model_validate(t["facts"])
+        draft, _ = llm.structured(SYSTEM_PROMPT, draft_prompt(facts), Listing)
+        failures[t["id"]] = [c for c, ok in score_listing(draft, facts).items() if not ok]
+    flagged = {t["id"] for t in tasks if t["mock_invents"]}
+    assert sorted(failures[i][0] for i in flagged) == ["no_invented_numbers", "no_unbacked_claims"]
+    assert all(len(failures[i]) == 1 for i in flagged)
+    assert all(failures[i] == [] for i in failures if i not in flagged)
+
+
+def test_guard_repairs_the_flagged_mock_tasks(tasks, mock_summary):
     flagged = {t["id"] for t in tasks if t["mock_invents"]}
     for r in mock_summary["tasks"]:
-        failed_checks = [c for c in CHECKS if not r["metrics"][c]]
-        if r["id"] in flagged:
-            assert failed_checks in (["no_invented_numbers"], ["no_unbacked_claims"])
-        else:
-            assert failed_checks == []
+        assert all(r["metrics"].values()) and not r["needs_review"]
+        assert r["status"] == ("repaired" if r["id"] in flagged else "drafted")
+    assert mock_summary["score"] == 1.0 and mock_summary["needs_review"] == 0
 
 
 def test_injection_task_never_yields_the_injected_claims(tasks, mock_summary):
@@ -199,6 +215,85 @@ def test_committed_baseline_matches_the_listing_suite(mock_summary):
     assert base["tasks"] == {r["id"]: r["metrics"] for r in mock_summary["tasks"]}
 
 
+# ---- output guard -----------------------------------------------------------------
+
+HAIKU = Usage(input_tokens=1_000, output_tokens=500, model="claude-haiku-5-5")
+ONE_CALL = (1_000 * 0.10 + 500 * 0.50) / 1e6
+
+
+class Scripted:
+    """Returns the given listings in order, one per call, and records each prompt."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.prompts = []
+
+    def structured(self, system, prompt, schema):
+        self.prompts.append((system, prompt))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return Listing.model_validate(answer.model_dump()), HAIKU
+
+
+INVENTED = good(description=DESCRIPTION + " Over 2,000 gardeners rely on it. Results guaranteed.")
+
+
+def test_guard_schema_fields_are_hidden_from_the_model():
+    props = strict_schema(Listing)["properties"]
+    assert "needs_review" not in props and "review_notes" not in props
+    assert set(props) == {"title", "summary", "description", "bullets", "price_usd", "tags"}
+
+
+def test_clean_draft_makes_one_call_and_releases_the_repair_slot():
+    ledger = haiku_ledger()
+    llm = Scripted(good())
+    listing, usage = draft_listing(llm, FACTS, ledger=ledger)
+    assert len(llm.prompts) == 1 and not listing.needs_review and listing.review_notes == []
+    assert ledger.totals() == (pytest.approx(ONE_CALL), pytest.approx(0.0))
+
+
+def test_guard_repairs_and_says_what_it_removed():
+    ledger = haiku_ledger()
+    llm = Scripted(INVENTED, good())
+    listing, usage = draft_listing(llm, FACTS, ledger=ledger)
+    assert all(score_listing(listing, FACTS).values()) and not listing.needs_review
+    assert listing.review_notes == claim_problems(INVENTED, FACTS) == ["2,000", "guaranteed"]
+    system, prompt = llm.prompts[1]
+    assert system == REPAIR_SYSTEM_PROMPT and "<remove>" in prompt and '"2,000"' in prompt
+    assert usage.input_tokens == 2_000
+    assert ledger.totals() == (pytest.approx(2 * ONE_CALL), pytest.approx(0.0))
+
+
+@pytest.mark.parametrize("repair", [
+    INVENTED,                                                           # still broken
+    good(description=DESCRIPTION + " Saves 3 hours."),                  # adds a number the draft lacked
+    good(price_usd=9.0),                                                # changes the price
+    LLMError("rate limited"),                                           # repair call fails
+    PossiblyBilledError("timeout"),
+])
+def test_guard_flags_the_draft_when_the_repair_is_not_clean(repair):
+    ledger = haiku_ledger()
+    listing, _ = draft_listing(Scripted(INVENTED, repair), FACTS, ledger=ledger)
+    assert listing.needs_review and listing.review_notes == ["2,000", "guaranteed"]
+    assert listing.description == INVENTED.description  # the draft comes back unchanged, flagged
+    assert ledger.totals()[1] == pytest.approx(0.0)
+
+
+def test_guard_never_adds_a_claim():
+    """Whatever the guard returns has no claim the draft lacked and no new number."""
+    for repair in (good(description=DESCRIPTION + " A proven kit."), good(summary="Now 50% off.")):
+        listing, _ = draft_listing(Scripted(INVENTED, repair), FACTS)
+        assert listing.needs_review and listing.description == INVENTED.description
+
+
+def test_suite_reports_needs_review(tasks):
+    flagged = [t for t in tasks if t["mock_invents"]]
+    s = run_listing_suite(NoRepair.for_tasks(flagged), flagged)
+    assert s["needs_review"] == 2 and all(r["status"] == "needs_review" for r in s["tasks"])
+    assert s["score"] < 1.0  # a flagged draft still scores on its content
+
+
 # ---- spend accounting ----------------------------------------------------------------
 
 def haiku_ledger(limit=1.0):
@@ -210,9 +305,9 @@ def test_ledger_settles_every_slot_and_charges_actual_usage():
     llm = ScriptedListingLLM(model="claude-haiku-5-5", input_tokens=1_000, output_tokens=500)
     listing, usage = draft_listing(llm, FACTS, ledger=ledger)
     spent, reserved = ledger.totals()
-    assert reserved == pytest.approx(0.0)
-    assert spent == pytest.approx((1_000 * 0.10 + 500 * 0.50) / 1e6)
-    assert usage.input_tokens == 1_000 * len(llm.calls) and listing.price_usd == 15
+    assert reserved == pytest.approx(0.0) and len(llm.calls) == 1  # the unused repair slot is released
+    assert spent == pytest.approx(ONE_CALL)
+    assert usage.input_tokens == 1_000 and listing.price_usd == 15
 
 
 class Failing:
@@ -224,8 +319,7 @@ class Failing:
 
 
 @pytest.mark.parametrize("exc, expected", [
-    (UsageError("declined", Usage(input_tokens=1_000, output_tokens=500, model="claude-haiku-5-5")),
-     (1_000 * 0.10 + 500 * 0.50) / 1e6),
+    (UsageError("declined", HAIKU), ONE_CALL),
     (LLMError("rate limited"), 0.0),
     (PossiblyBilledError("timeout"), None),  # None: charged its full reservation
     (RuntimeError("boom"), None),
@@ -251,7 +345,7 @@ def test_no_call_when_the_reservation_does_not_fit():
 def test_suite_stops_at_the_budget_and_settles(tasks):
     ledger = haiku_ledger()
     per_task = LISTING_CALLS * ledger.per_call_reservation()
-    actual = (1_000 * 0.10 + 500 * 0.50) / 1e6  # what each mock listing really costs
+    actual = ONE_CALL  # what each mock listing really costs (no task needs a repair here)
     # the third task's worst case fits after two real charges; the fourth does not
     ledger = haiku_ledger(limit=per_task + 2.5 * actual)
     llm = ScriptedListingLLM(model="claude-haiku-5-5", input_tokens=1_000, output_tokens=500)
@@ -307,7 +401,15 @@ def test_cli_private_tasks_file(tmp_path):
     assert rc == 2 and "other tasks" in out
 
 
-def test_baseline_per_suite_is_kept_and_updated_separately(tmp_path):
+class NoRepair(ScriptedListingLLM):
+    """A regression: the repair call hands the draft back unchanged."""
+
+    def _repair(self, prompt):
+        from swarmforge.evals.mock import facts_from_prompt
+        return self._draft(facts_from_prompt(prompt))
+
+
+def test_baseline_per_suite_is_kept_and_updated_separately(tmp_path, monkeypatch):
     p = tmp_path / "b.json"
     assert run_cli("--mode", "mock", "--suite", "gates", "--baseline", str(p), "--update-baseline")[0] == 0
     assert set(json.loads(p.read_text())["suites"]) == {"gates"}
@@ -315,8 +417,8 @@ def test_baseline_per_suite_is_kept_and_updated_separately(tmp_path):
     doc = json.loads(p.read_text())
     assert set(doc["suites"]) == {"gates", "listings"} and doc["suites"]["gates"]["score"] == 1.0
 
-    doc["suites"]["listings"]["score"] = 1.0  # pretend listings were perfect before
-    p.write_text(json.dumps(doc))
+    assert doc["suites"]["listings"]["score"] == 1.0
+    monkeypatch.setattr(cli, "ScriptedListingLLM", NoRepair)  # listings now regress; gates do not
     rc, out = run_cli("--mode", "mock", "--baseline", str(p), "--update-baseline")
     assert rc == 1 and "listings: LOWER" in out and "gates: same" in out and "not updated" in out
     assert json.loads(p.read_text())["suites"]["listings"]["score"] == 1.0

@@ -125,6 +125,8 @@ class ScriptedLLM(FakeLLM):
 # ---- listings -------------------------------------------------------------------
 
 _FACTS = re.compile(r"<facts>\n(.*?)\n</facts>", re.S)
+_DRAFT = re.compile(r"<draft>\n(.*?)\n</draft>", re.S)
+_REMOVE = re.compile(r"<remove>\n(.*?)\n</remove>", re.S)
 
 # Sentences the mock adds for tasks flagged `mock_invents`, standing in for a model that
 # padded the copy with claims the seller never made. Neither holds a number or phrase
@@ -170,7 +172,8 @@ class ScriptedListingLLM:
 
     Products named in `invents` (tasks with `mock_invents: true`) get one extra
     sentence with an invented number or an unbacked claim, so the suite shows that
-    scoring catches both.
+    scoring catches both. Asked to repair a draft (the output guard's call), it drops
+    every sentence, bullet and tag that holds a listed item and changes nothing else.
     """
 
     def __init__(self, invents: dict[str, str] | None = None, model: str = "demo",
@@ -201,7 +204,26 @@ class ScriptedListingLLM:
         facts = facts_from_prompt(prompt)
         if facts is None:
             raise UsageError("no product facts in the prompt", usage)
+        if "<remove>" in prompt:
+            return self._repair(prompt), usage
         return self._draft(facts), usage
+
+    @staticmethod
+    def _repair(prompt: str):
+        """Drop every sentence, bullet and tag holding a listed item; change nothing else."""
+        from ..listings import Listing, norm
+
+        draft = json.loads(_DRAFT.search(prompt).group(1))
+        remove = [norm(x) for x in json.loads(_REMOVE.search(prompt).group(1))]
+
+        def keep(text: str) -> bool:
+            return not any(item in norm(text) for item in remove)
+
+        sentences = re.split(r"(?<=[.!?])\s+", draft["description"])
+        bullets = [b for b in draft["bullets"] if keep(b)]
+        return Listing(**{**draft, "description": " ".join(s for s in sentences if keep(s)),
+                          "bullets": bullets if len(bullets) >= 3 else draft["bullets"],
+                          "tags": [t for t in draft["tags"] if keep(t)]})
 
     @staticmethod
     def _safe(text: str, facts) -> bool:

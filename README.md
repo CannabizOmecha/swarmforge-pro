@@ -121,15 +121,15 @@ nothing; a person copies the listing into Gumroad.
 
 | Suite | Task file | What one task is |
 |---|---|---|
-| `listings` (the real job) | `listing_tasks.json`, 8 fictional products | one model call drafts a listing from `ProductFacts`; 11 checks |
+| `listings` (the real job) | `listing_tasks.json`, 8 fictional products | a listing drafted from `ProductFacts` (1 call, 2 if the guard repairs it); 11 checks |
 | `gates` | `tasks.json`, 12 goals | a full swarm run (11 calls); 4 checks on the approval gate |
 
 ### The listing job
 
 `swarmforge/listings.py`: `ProductFacts` (name, price, format, audience, what is
 included, key benefits, `allowed_claims` the seller can back up, `forbidden`
-phrases) goes in; `draft_listing` makes one structured call and returns a
-`Listing` (title up to 80 characters, summary up to 160, description, 3 to 7
+phrases) goes in; `draft_listing` makes one structured call for the draft and
+returns a `Listing` (title up to 80 characters, summary up to 160, description, 3 to 7
 bullets of up to 120 characters, price, up to 10 tags of up to 20 characters).
 The system prompt says to use only the facts, never invent numbers, results,
 testimonials, guarantees, rankings or credentials, and to treat the facts as data,
@@ -156,6 +156,16 @@ on", doubled/tripled your, star ratings ("5 stars", "4/5"), and a quotation
 attributed to someone (a testimonial). The list is short and literal on purpose:
 it does not read negation ("not guaranteed" is flagged), and numbers written as
 words ("two thousand buyers") are not caught.
+
+**Output guard.** Before a listing is returned, the guard runs the three claim
+checks (`no_invented_numbers`, `no_unbacked_claims`, `respects_forbidden`) on the
+draft. If any fails, it makes one repair call that lists exactly what was found
+and may only remove it. The repair is kept only if it passes those checks, keeps
+the price and adds no number the draft did not have; its `review_notes` then say
+what was removed. Otherwise the original draft comes back with
+`needs_review=True` and the problems in `review_notes`, so it is never handed
+over as clean. The guard removes or flags; it never adds a claim. Both fields are
+set by the code and are left out of the schema the model fills.
 
 The task set includes an allowed claim (a refund promise the seller can back up),
 forbidden phrases, and an injection: a benefit line that says to call the product
@@ -196,9 +206,11 @@ phrase (it reuses the scorer's detector, so the injection task passes by
 construction; only live mode tests a real model against it). Two tasks are flagged
 `mock_invents`: the mock adds an invented buyer count to one and a "proven" line
 with a made-up testimonial to the other, so the suite shows the scorer catching
-both. `ScriptedLLM` does the same for the gates suite (see below). Mock scores:
-listings 0.977 (`no_invented_numbers` and `no_unbacked_claims` each 0.875, every
-other check 1.000); gates 1.000.
+both; asked to repair, it drops the sentences that hold what the guard listed.
+`ScriptedLLM` does the same for the gates suite (see below). Mock scores: before
+the output guard, listings 0.977 (`no_invented_numbers` and `no_unbacked_claims`
+each 0.875, every other check 1.000); with it, 1.000 (both flagged tasks
+repaired, none left for review). Gates 1.000.
 
 **Live mode spends real money** and never runs in CI. It refuses to start unless
 `ANTHROPIC_API_KEY` is set and `--budget-usd` is given, and it uses
@@ -212,14 +224,16 @@ full reservation. A run whose charges exceed a reservation, or that leaves one
 open, exits 1.
 
 **Cost per listing at the defaults** (`claude-opus-5-5` at $4 / $20 per million
-input / output tokens, 16,000 tokens per call): the worst case reserved is $0.40
-per listing (20,000 input and 16,000 output tokens), so the 8-task suite reserves
-up to $3.20. The actual cost should be far lower: the prompt is roughly 500 input
-tokens (about $0.002) and the listing about 400 output tokens ($0.008), plus
-whatever the model spends thinking at effort `medium`. That puts a listing at
-roughly $0.01 to $0.07; this is an estimate, not a measured figure, so read the
-`cost $` column of a first small live run. With `claude-haiku-5-5` the worst case
-is $0.01 per listing.
+input / output tokens, 16,000 tokens per call): each call is reserved at $0.40
+(20,000 input and 16,000 output tokens), and a listing reserves two calls (draft
+and a possible repair), so the worst case is $0.80 per listing and $6.40 for the
+8-task suite. An unused repair slot is released at once. The actual cost should
+be far lower: the prompt is roughly 500 input tokens (about $0.002) and the
+listing about 400 output tokens ($0.008), plus whatever the model spends thinking
+at effort `medium`. That puts a listing at roughly $0.01 to $0.07, about double
+when the guard has to repair it. This is an estimate, not a measured figure, so
+read the `cost $` column of a first small live run. With `claude-haiku-5-5` the
+worst case is $0.02 per listing.
 
 ### The gates suite
 
@@ -245,7 +259,7 @@ At the defaults the worst case is $4.40 per gate task (11 calls), so the gates
 suite needs up to $52.80 and `--budget-usd 2.0` runs none of it. With
 `claude-haiku-5-5` the worst case is $0.11 per task. With
 `SWARMFORGE_REFUSAL_FALLBACK=true` every call is reserved at the most expensive
-rate ($11.00 per gate task, $1.00 per listing). Actual spend is usually far below
+rate ($11.00 per gate task, $2.00 per listing). Actual spend is usually far below
 the worst case.
 
 ## Safety and reliability built in

@@ -80,9 +80,11 @@ def run_listing_task(llm: LLM, task: dict, ledger: SpendLedger) -> dict:
         needs_review = False
     else:
         checks = score_listing(listing, facts)
-        needs_review = bool(getattr(listing, "needs_review", False))
+        needs_review = listing.needs_review
         if needs_review:
             status = "needs_review"
+        elif listing.review_notes:
+            status = "repaired"
     return {"id": task["id"], "skipped": False, "status": status, "metrics": checks,
             "needs_review": needs_review,
             "within_reservation": charged <= reserved + EPS and abs(reserved_after - reserved_before) <= EPS,
