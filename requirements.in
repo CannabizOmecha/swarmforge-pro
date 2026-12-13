@@ -7,3 +7,5 @@ fastapi==0.168.0
 uvicorn[standard]==0.56.0
 pydantic==2.14.4
 starlette==1.10.0
+# Claude API client for the expert swarm engine (only used in live mode).
+anthropic==2.20.0

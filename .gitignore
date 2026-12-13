@@ -5,3 +5,6 @@ __pycache__/
 venv/
 .env
 .env.*
+# Local audit logs and the spend ledger written by the swarm engine
+audit/
+state/
