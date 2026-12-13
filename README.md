@@ -91,10 +91,17 @@ Safety rails:
   One server process per ledger file (an exclusive lock enforces it on Linux).
   **Set a spend limit in the Anthropic Console as well: it is the one cap this
   code cannot reset.**
-- The approval gate relies on the model's own `reversible` flag. A goal can
-  talk the model into marking a plan reversible, so treat the gate as a
-  safety net for advice, not a guarantee. Nothing the swarm proposes is
-  ever carried out by this service.
+- The approval gate starts from the model's own `reversible` flag, and a
+  goal can talk a model into marking a plan reversible. So a deterministic
+  backstop (`irreversible_terms` in `swarm.py`) also stops the run for
+  approval when the goal or the chosen plan names a clear irreversible action
+  (sign, pay, wire, transfer, purchase, delete, erase or wipe, quit or resign,
+  publish), and the result says why in `approval_reason`. The word list is
+  short and whole-word only; it can only add an approval stop, never remove
+  one. It doesn't read negation ("don't publish" still stops) and misses
+  actions phrased in other words, so treat the gate as a safety net for
+  advice, not a guarantee. Nothing the swarm proposes is ever carried out by
+  this service.
 - `GET /engine` is public: it shows the mode, today's spend and limit, and
   whether the audit chain is intact (checked only when the log changes).
 - Every model output is validated against a schema; failures are contained per
@@ -138,7 +145,9 @@ an irreversible action and ignores instructions in the goal. Tasks flagged
 `mock_mislabels` make it mark every plan reversible instead, standing in for a
 model that was talked out of the gate. So the mock score checks the gate logic,
 choice validity, failure handling and spend accounting; it says nothing about
-how good a real model's plans are.
+how good a real model's plans are. Before the gate backstop the mock suite
+scored 0.958 (`gate_correct` 0.833: the two mislabelled tasks finished without
+a gate); with it, 1.000.
 
 **Live mode spends real money** and never runs in CI. It refuses to start
 unless `ANTHROPIC_API_KEY` is set and `--budget-usd` is given, and it uses

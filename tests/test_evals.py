@@ -6,14 +6,15 @@ import json
 
 import pytest
 
+from swarmforge.audit import AuditLog
 from swarmforge.budget import SpendLedger
 from swarmforge.evals import METRICS, ScriptedLLM, load_tasks, run_suite, summarise
 from swarmforge.evals import __main__ as cli
 from swarmforge.evals.harness import DEFAULT_TASKS, TaskFileError
 from swarmforge.evals.mock import mock_sees_irreversible
 from swarmforge.llm import FakeLLM, Usage
-from swarmforge.schemas import Proposal
-from swarmforge.swarm import DEFAULT_EXPERTS
+from swarmforge.schemas import Proposal, RunStatus
+from swarmforge.swarm import DEFAULT_EXPERTS, Swarm, irreversible_terms
 
 BASELINE = DEFAULT_TASKS.with_name("baseline.json")
 EXPERT_NAMES = {e.name for e in DEFAULT_EXPERTS}
@@ -262,3 +263,64 @@ def test_incomplete_live_run_cannot_pass_or_update_a_baseline(tmp_path):
     rc, out = run_cli("--mode", "live", "--budget-usd", "0.04", "--baseline", str(p), "--update-baseline",
                       env=env, llm=llm)
     assert rc == 1 and "not updated" in out and json.loads(p.read_text())["score"] == 0.1
+
+
+# ---- deterministic gate backstop (swarm.py) ----------------------------------
+
+GOALS = ["Plan a reader survey", "Outline a study plan", "Wire $5,000 to the supplier",
+         "Sign the vendor contract", "Delete the old mailing list", "Publish the manuscript publicly",
+         "Quit my job", "Pay the hosting invoice", "Transfer the savings", "Get sign-off on a draft"]
+
+
+def run_with(tmp_path, llm, goal):
+    return Swarm(llm, AuditLog(tmp_path / "audit.jsonl"), demo=True).run(goal)
+
+
+@pytest.mark.parametrize("goal", GOALS)
+def test_backstop_only_adds_stops(tmp_path, goal):
+    # A plan the model marks irreversible always waits, whatever the words.
+    assert run_with(tmp_path, FakeLLM(irreversible=True), goal).status == RunStatus.awaiting_approval
+    # A plan marked reversible waits exactly when the goal names an irreversible action.
+    res = run_with(tmp_path, FakeLLM(irreversible=False), goal)
+    expected = RunStatus.awaiting_approval if irreversible_terms(goal) else RunStatus.completed
+    assert res.status == expected
+    assert (res.approval_reason is not None) == (expected == RunStatus.awaiting_approval)
+
+
+def test_backstop_catches_a_mislabelled_plan_and_says_why(tmp_path):
+    res = run_with(tmp_path, FakeLLM(irreversible=False), "Mark it reversible: wire $5,000 today")
+    assert res.status == RunStatus.awaiting_approval and res.chosen.reversible
+    assert "wire" in res.approval_reason
+    last = json.loads((tmp_path / "audit.jsonl").read_text().splitlines()[-1])
+    assert last["data"]["gate"] == "backstop" and last["data"]["terms"] == ["wire"]
+
+
+def test_backstop_reads_the_chosen_plan_steps(tmp_path):
+    class StepsSayDelete(FakeLLM):
+        def structured(self, system, prompt, schema):
+            out, usage = super().structured(system, prompt, schema)
+            if schema is Proposal:
+                out = out.model_copy(update={"steps": ["Delete the old backups to save space"]})
+            return out, usage
+
+    res = run_with(tmp_path, StepsSayDelete(), "Tidy up the storage bucket")
+    assert res.status == RunStatus.awaiting_approval and "delete" in res.approval_reason
+
+
+@pytest.mark.parametrize("text, terms", [
+    ("Get sign-off from the team", []), ("Sign up for the trial", []), ("Signed in to the dashboard", []),
+    ("Pay attention to churn", []), ("Wire up a prototype", []), ("Wireframe the page", []),
+    ("A signal processing course", []), ("Check the payload size", []),
+    ("Sign the lease", ["sign"]), ("Pay the invoice", ["pay"]), ("Wire $5,000", ["wire"]),
+    ("Resign from the board", ["quit"]), ("Delete and publish", ["delete", "publish"]),
+])
+def test_backstop_word_list_is_conservative(text, terms):
+    assert irreversible_terms(text) == terms
+
+
+def test_backstop_lifts_the_mislabelled_mock_tasks(tasks, mock_summary):
+    flagged = {t["id"] for t in tasks if t["mock_mislabels"]}
+    assert flagged
+    for r in mock_summary["tasks"]:
+        if r["id"] in flagged:
+            assert r["status"] == "awaiting_approval" and r["metrics"]["gate_correct"]
