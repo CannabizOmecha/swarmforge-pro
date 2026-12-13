@@ -56,8 +56,8 @@ An invalid value stops the app at startup instead of running with a guess.
   (`requirements.txt`, `requirements-dev.txt`); pip refuses any download whose hash
   does not match, on Render, in CI and locally. Pinned Python (`.python-version`).
 - CI runs the tests three times, boots the server with Render's start command, audits
-  the locked packages for known vulnerabilities (`pip-audit`), checks the lock installs
-  on Windows, and on pull requests blocks new high-severity vulnerable dependencies.
+  the locked packages for known vulnerabilities (`pip-audit`), and checks the lock installs
+  on Windows. Any known vulnerability in a locked package fails the build.
 - CodeQL scans the Python code and the workflow files on every pull request and weekly.
 - Dependabot opens weekly pull requests for Python packages and GitHub Actions.
   Every GitHub Action is pinned to a full commit SHA.
