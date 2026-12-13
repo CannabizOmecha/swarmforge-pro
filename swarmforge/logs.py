@@ -8,7 +8,8 @@ import sys
 from datetime import datetime, timezone
 
 _RESERVED = set(vars(logging.LogRecord("", 0, "", 0, "", None, None)).keys()) | {"message"}
-_SAFE_EXTRA_FIELDS = {"request_id", "method", "path", "status", "duration_ms", "setting"}
+_SAFE_EXTRA_FIELDS = {"request_id", "method", "path", "status", "duration_ms", "setting",
+                      "client_bucket", "peer_bucket", "forwarded_hops"}
 
 
 class JsonFormatter(logging.Formatter):

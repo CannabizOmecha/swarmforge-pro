@@ -211,3 +211,34 @@ def test_negative_content_length_is_rejected():
 def test_head_works_on_health_routes(client):
     assert client.head("/healthz").status_code == 200
     assert client.head("/readyz").status_code == 200
+
+
+def test_access_log_shows_rate_limit_buckets_without_ip_addresses():
+    import json as _json
+
+    from swarmforge.logs import JsonFormatter
+    from swarmforge.middleware import bucket_id, forwarded_hop_count
+
+    records: list[logging.LogRecord] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    c = make_client(trusted_proxy_hops="1")
+    handler = Keep(level=logging.INFO)
+    http_logger = logging.getLogger("swarmforge.http")
+    http_logger.addHandler(handler)
+    try:
+        c.get("/", headers={"X-Forwarded-For": "203.0.113.7, 198.51.100.9"})
+        c.get("/", headers={"X-Forwarded-For": "203.0.113.8"})
+    finally:
+        http_logger.removeHandler(handler)
+    lines = [_json.loads(JsonFormatter().format(r)) for r in records if r.getMessage() == "request"]
+    first, second = lines[-2], lines[-1]
+    assert first["forwarded_hops"] == 2 and second["forwarded_hops"] == 1
+    assert first["client_bucket"] == bucket_id("198.51.100.9")  # trusted boundary = last entry
+    assert first["client_bucket"] != second["client_bucket"]
+    rendered = " ".join(_json.dumps(x) for x in lines)
+    assert "203.0.113" not in rendered and "198.51.100" not in rendered
+    assert forwarded_hop_count({"headers": [(b"x-forwarded-for", b" , ")]}) == 0
