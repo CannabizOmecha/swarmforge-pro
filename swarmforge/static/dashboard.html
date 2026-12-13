@@ -17,6 +17,36 @@
     </section>
 
     <section>
+      <h2>Expert swarm engine</h2>
+      <pre id="engine">Loading…</pre>
+      <p class="sub">Live mode keeps today's spend in a ledger file. After a fresh start with no ledger, paid runs stay paused until you set it up here (needs the API key below). An existing ledger is never replaced.</p>
+      <button id="initLedger" type="button">Set up spend ledger</button>
+      <pre id="ledgerResult" hidden></pre>
+    </section>
+
+    <section>
+      <h2>API key</h2>
+      <label for="key">Needed for runs and other write actions. It stays in this page only.</label>
+      <input id="key" type="password" autocomplete="off" placeholder="X-API-Key">
+    </section>
+
+    <section>
+      <h2>Ask the expert swarm</h2>
+      <p class="sub">Five experts propose, a critic checks each plan, a judge picks one. It only recommends; nothing is carried out. Needs the API key and the engine turned on.</p>
+      <label for="goal">Goal</label>
+      <textarea id="goal" rows="3" maxlength="4000" placeholder="What should the swarm plan for?"></textarea>
+      <button id="startRun" type="button">Start run</button>
+      <pre id="runResult" hidden></pre>
+      <div id="decision" hidden>
+        <p class="sub">This plan includes a step that can't be undone, so it waits for you. Nothing is carried out either way; your choice is recorded in the audit log.</p>
+        <label for="note">Note (optional)</label>
+        <input id="note" type="text" maxlength="500" autocomplete="off">
+        <button id="approve" type="button">Approve plan</button>
+        <button id="reject" type="button">Reject plan</button>
+      </div>
+    </section>
+
+    <section>
       <h2>Agents</h2>
       <pre id="agents">Loading…</pre>
     </section>
@@ -28,9 +58,8 @@
 
     <section>
       <h2>Run agents</h2>
-      <label for="key">API key</label>
-      <input id="key" type="password" autocomplete="off" placeholder="X-API-Key">
-      <button id="deploy" type="button">Run (dry run)</button>
+      <p class="sub">The deploy agents are not built yet, so this always answers "not implemented" (HTTP 501). That is expected.</p>
+      <button id="deploy" type="button">Try it (not built yet)</button>
       <pre id="deployResult" hidden></pre>
     </section>
   </main>

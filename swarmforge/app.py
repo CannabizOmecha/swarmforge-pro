@@ -28,6 +28,11 @@ from .config import Settings, load_settings, unknown_settings
 from .logs import configure_logging
 from .middleware import GuardMiddleware
 from .ratelimit import TokenBucketLimiter
+from .budget import LedgerExists, LedgerNotUsed, LedgerUnavailable
+from .runs import (BudgetExceeded, DecisionConflict, EngineBusy, EngineUnavailable, RunManager,
+                   RunNotFound)
+from .schemas import RunResult
+from .swarm import MAX_GOAL_CHARS
 
 logger = logging.getLogger("swarmforge.app")
 STATIC_DIR = Path(__file__).parent / "static"
@@ -55,6 +60,30 @@ class DeployRequest(BaseModel):
     dry_run: bool = True
 
 
+class RunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    goal: str = Field(min_length=1, max_length=MAX_GOAL_CHARS)
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approve: bool
+    note: str = Field(default="", max_length=2000)
+
+
+async def _parse_body(request: Request, model: type[BaseModel]) -> BaseModel:
+    """Validate a JSON body only after auth has passed; never echo input back."""
+    raw = await request.body()
+    try:
+        return model.model_validate_json(raw or b"{}")
+    except ValidationError as exc:
+        fields = "; ".join(
+            f"{'.'.join(str(p) for p in err['loc']) or 'body'}: {err['msg']}"
+            for err in exc.errors(include_input=False)
+        )
+        raise ApiError(422, "invalid_request", f"Request did not validate: {fields}")
+
+
 def _error(request: Request, status: int, code: str, message: str,
            headers: dict[str, str] | None = None) -> JSONResponse:
     request_id = request.scope.get("state", {}).get("request_id", "")
@@ -65,7 +94,7 @@ def _error(request: Request, status: int, code: str, message: str,
     )
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, engine: RunManager | None = None) -> FastAPI:
     settings = settings or load_settings()
     configure_logging(settings.log_level)
     for name in unknown_settings():
@@ -80,6 +109,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.started_at = time.time()
+    engine = engine or RunManager(settings)
+    app.state.engine = engine
 
     # ---- auth -------------------------------------------------------------
     def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
@@ -157,7 +188,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"agents": [
             {"name": name, "role": role, "status": "not_implemented"}
             for name, role in AGENTS.items()
-        ], "note": "No agent runs yet. Statuses are reported honestly, not simulated."}
+        ], "note": "These deploy agents are not built. The expert swarm engine is described at /engine."}
+
+    @app.get("/engine")
+    def engine_status() -> dict[str, object]:
+        return engine.status()
+
+    @app.post("/engine/ledger", status_code=201, dependencies=[Depends(require_api_key)])
+    def initialise_ledger() -> dict[str, object]:
+        """Create the on-disk spend ledger. Never overwrites an existing one."""
+        try:
+            return engine.initialise_ledger()
+        except LedgerExists as e:
+            raise ApiError(409, "ledger_exists", str(e))
+        except LedgerNotUsed as e:
+            raise ApiError(409, "ledger_not_used", str(e))
+        except EngineBusy as e:
+            raise ApiError(409, "engine_busy", str(e))
+        except OSError as e:
+            raise ApiError(503, "spend_ledger_unavailable",
+                           f"The spend ledger could not be created ({type(e).__name__}).")
 
     @app.get("/revenue")
     def revenue() -> dict[str, object]:
@@ -189,6 +239,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             f"Agent runs are not built yet. Requested agents: {', '.join(body.agents)}. "
             "Nothing was run.",
         )
+
+    # ---- expert swarm runs (API key required for every route) ------------
+    @app.post("/runs", status_code=202, response_model=RunResult,
+              dependencies=[Depends(require_api_key)],
+              openapi_extra={"requestBody": {"required": True, "content": {
+                  "application/json": {"schema": RunRequest.model_json_schema()}}}})
+    async def start_run(request: Request) -> RunResult:
+        body = await _parse_body(request, RunRequest)
+        try:
+            return engine.start(body.goal)
+        except EngineUnavailable as e:
+            raise ApiError(503, "engine_unavailable", str(e))
+        except EngineBusy as e:
+            raise ApiError(409, "engine_busy", str(e))
+        except BudgetExceeded as e:
+            raise ApiError(429, "budget_exhausted", str(e))
+        except LedgerUnavailable as e:
+            raise ApiError(503, "spend_ledger_unavailable", str(e))
+        except ValueError as e:
+            raise ApiError(422, "invalid_request", str(e))
+
+    @app.get("/runs/{run_id}", response_model=RunResult, dependencies=[Depends(require_api_key)])
+    def get_run(run_id: str) -> RunResult:
+        try:
+            return engine.get(run_id)
+        except RunNotFound:
+            raise ApiError(404, "not_found", "Run not found.")
+
+    @app.post("/runs/{run_id}/decision", response_model=RunResult,
+              dependencies=[Depends(require_api_key)],
+              openapi_extra={"requestBody": {"required": True, "content": {
+                  "application/json": {"schema": Decision.model_json_schema()}}}})
+    async def decide(run_id: str, request: Request) -> RunResult:
+        body = await _parse_body(request, Decision)
+        try:
+            return engine.decide(run_id, body.approve, body.note)
+        except RunNotFound:
+            raise ApiError(404, "not_found", "Run not found.")
+        except DecisionConflict as e:
+            raise ApiError(409, "not_awaiting_approval", str(e))
 
     # ---- dashboard ---------------------------------------------------------
     @app.get("/dashboard", include_in_schema=False)

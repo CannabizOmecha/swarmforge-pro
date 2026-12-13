@@ -7,15 +7,24 @@ In order, it:
 4. adds security headers to every response,
 5. turns any unhandled exception into a plain JSON 500 with no internals,
 6. writes one structured access-log line.
+
+The access line carries `client_bucket` (the rate-limit key) and `peer_bucket`
+(the address uvicorn reports) as short keyed hashes, plus `forwarded_hops`
+(how many X-Forwarded-For entries arrived). The hash key is random per process
+and never stored, so the log shows whether two requests share a rate-limit
+bucket without recording anyone's IP address.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import ipaddress
 import json
 import logging
 import math
 import re
+import secrets
 import time
 import uuid
 from typing import Any, Awaitable, Callable
@@ -23,6 +32,21 @@ from typing import Any, Awaitable, Callable
 from .ratelimit import TokenBucketLimiter
 
 logger = logging.getLogger("swarmforge.http")
+
+_BUCKET_KEY = secrets.token_bytes(32)  # per process; IPs cannot be recovered from the log
+
+
+def bucket_id(value: str) -> str:
+    """Short keyed hash: equal inputs give equal ids within one process, nothing more."""
+    return hmac.new(_BUCKET_KEY, value.encode("utf-8", "replace"), hashlib.sha256).hexdigest()[:12]
+
+
+def forwarded_hop_count(scope: Scope) -> int:
+    count = 0
+    for name, value in scope.get("headers", []):
+        if name == b"x-forwarded-for":
+            count += sum(1 for part in value.split(b",") if part.strip())
+    return count
 
 Scope = dict[str, Any]
 Message = dict[str, Any]
@@ -131,6 +155,8 @@ class GuardMiddleware:
         )
 
         guard_responded = False
+        rate_key = client_key(scope, self.trusted_proxy_hops)
+        peer = scope.get("client")
 
         async def send_wrapper(message: Message) -> None:
             if guard_responded:
@@ -164,7 +190,7 @@ class GuardMiddleware:
         try:
             # 2. Rate limits (health checks are exempt so Render never sees a false failure).
             if path not in _EXEMPT_FROM_RATE_LIMIT:
-                ok, wait = self.per_client.allow(client_key(scope, self.trusted_proxy_hops))
+                ok, wait = self.per_client.allow(rate_key)
                 if ok and self.global_limiter is not None:
                     ok, wait = self.global_limiter.allow("*")
                 if not ok:
@@ -220,5 +246,8 @@ class GuardMiddleware:
                     "path": path,
                     "status": status_holder["status"],
                     "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "client_bucket": bucket_id(rate_key),
+                    "peer_bucket": bucket_id(client_key({"client": peer})) if peer else None,
+                    "forwarded_hops": forwarded_hop_count(scope),
                 },
             )

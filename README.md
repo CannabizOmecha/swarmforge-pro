@@ -15,6 +15,11 @@ server actually knows; nothing is simulated.
 | GET | `/agents` | Agent list with honest status (`not_implemented` today) |
 | GET | `/revenue` | `null` until a real revenue data source is connected |
 | POST | `/deploy` | Needs `X-API-Key`. Returns 501: agent runs are not built yet |
+| GET | `/engine` | Expert swarm status: mode, model, today's spend and limit, audit check |
+| POST | `/engine/ledger` | Needs `X-API-Key`. Sets up the on-disk spend ledger (live mode); never replaces one |
+| POST | `/runs` | Needs `X-API-Key`. Starts a swarm run in the background; returns 202 and a run id |
+| GET | `/runs/{id}` | Needs `X-API-Key`. Run progress and result |
+| POST | `/runs/{id}/decision` | Needs `X-API-Key`. Approve or reject a plan that waits for a person |
 | GET | `/dashboard` | Status page served by the app itself (same origin) |
 | GET | `/docs` | Interactive API docs (off in production unless `SWARMFORGE_ENABLE_DOCS=true`) |
 
@@ -34,8 +39,69 @@ All errors share one shape:
 | `SWARMFORGE_MAX_BODY_BYTES` | `65536` | Larger bodies get 413 |
 | `SWARMFORGE_ALLOWED_ORIGINS` | empty | Comma list of https origins for browser calls from other sites |
 | `SWARMFORGE_ENABLE_DOCS` | unset | Unset: on except in production |
+| `SWARMFORGE_ENGINE` | `off` | `off`, `demo` (offline test model, no cost, output labelled demo) or `live` |
+| `SWARMFORGE_MODEL` | `claude-opus-5-5` | Model for live runs |
+| `SWARMFORGE_EFFORT` | `medium` | `low`, `medium`, `high`, `xhigh` or `max` |
+| `SWARMFORGE_MAX_TOKENS_PER_CALL` | `16000` | Token ceiling per model call, thinking included |
+| `SWARMFORGE_DAILY_SPEND_LIMIT_USD` | `5.0` | Daily cap on estimated model spend (UTC day) |
+| `SWARMFORGE_REFUSAL_FALLBACK` | `false` | Re-run a declined call on another model in the same request. When on, every call is reserved at the most expensive rate (about $11 per run), so raise the daily limit to match |
+| `SWARMFORGE_AUDIT_PATH` | `audit/log.jsonl` | Hash-chained audit log of runs and decisions |
+| `SWARMFORGE_SPEND_LEDGER_PATH` | `state/spend-ledger.json` | Live mode's record of today's spend; put it on a persistent disk if the host has one |
+| `SWARMFORGE_MAX_STORED_RUNS` | `100` | Oldest runs are dropped from memory past this |
+| `ANTHROPIC_API_KEY` | unset | Needed only for `live`; without it the engine reports itself unavailable |
 
 An invalid value stops the app at startup instead of running with a guess.
+
+## Expert swarm engine
+
+Ported from PR #8. Five experts (first principles, pragmatist, contrarian,
+safety engineer, user advocate) each propose a plan in parallel; a red-team
+critic scores every plan; a judge picks one and records the strongest dissent.
+The swarm only **recommends**. A plan marked irreversible (spends money,
+deletes data, publishes, contacts people, signs anything) stops at
+`awaiting_approval` until a person approves or rejects it.
+
+Safety rails:
+- Off by default. Every run route needs `X-API-Key`.
+- One run at a time; a second start returns 409.
+- **Spend cap.** Before a run starts, its worst case (11 calls, each using its
+  full token allowance) is reserved against today's limit; the run is refused
+  with 429 if it doesn't fit. Actual usage is charged after each call, and calls
+  served by a fallback model, or by a model with no known price, are charged at
+  the most expensive current rate. With the refusal fallback on, every call is
+  reserved at that rate too. A call that times out, loses its connection or gets
+  a 5xx is charged its full reservation, since it may have been billed; the SDK
+  makes one attempt per call so one reservation covers one generation. Model
+  outputs are length-bounded so prompts stay within the reserved input size.
+- **The cap survives restarts, and fails closed.** In live mode the ledger is
+  saved to `SWARMFORGE_SPEND_LEDGER_PATH` after every change (atomic replace,
+  fsync, SHA-256 checksum). A reservation still open when the server stopped is
+  counted as spent. If the file is missing, damaged or can't be written, paid
+  runs pause (503 `spend_ledger_unavailable`) until a person looks; a missing
+  file is created only by **Set up spend ledger** on the dashboard (or
+  `POST /engine/ledger`), and a damaged one is never overwritten.
+  A newly set-up ledger counts the rest of that UTC day as spent, because
+  nobody knows what was spent before the file went missing; paid runs start at
+  the next UTC midnight (6 PM US Central). So a restart can never buy a fresh
+  day's budget. Render's free plan wipes the disk on every restart and sleeps
+  after about 15 idle minutes, so live mode there will keep pausing; it needs a
+  Render persistent disk (paid plans) to run normally.
+  To recover from a damaged or unsaved ledger: restart the service; if it is
+  still damaged, delete the file and set the ledger up again.
+  One server process per ledger file (an exclusive lock enforces it on Linux).
+  **Set a spend limit in the Anthropic Console as well: it is the one cap this
+  code cannot reset.**
+- The approval gate relies on the model's own `reversible` flag. A goal can
+  talk the model into marking a plan reversible, so treat the gate as a
+  safety net for advice, not a guarantee. Nothing the swarm proposes is
+  ever carried out by this service.
+- `GET /engine` is public: it shows the mode, today's spend and limit, and
+  whether the audit chain is intact (checked only when the log changes).
+- Every model output is validated against a schema; failures are contained per
+  expert and still charged.
+- Runs, results and human decisions go to a hash-chained audit log; `/engine`
+  reports whether the chain is intact. The log is on local disk, which Render's
+  free plan does not keep across deploys.
 
 ## Safety and reliability built in
 
@@ -50,15 +116,41 @@ An invalid value stops the app at startup instead of running with a guess.
   On Render, with the default of 0, every visitor arrives from Render's proxy and so shares one
   rate-limit bucket. Before relying on per-visitor limits, confirm the proxy chain on the live
   service and set `SWARMFORGE_TRUSTED_PROXY_HOPS` to match.
+  To check: each access log line carries `forwarded_hops` (how many X-Forwarded-For
+  entries arrived), `client_bucket` (the rate-limit key) and `peer_bucket` (the address
+  uvicorn reports), as short keyed hashes that cannot be turned back into IP addresses.
+  Visitors from different places should show different `client_bucket` values; if
+  `client_bucket` and `peer_bucket` disagree for ordinary visits, the hop setting is
+  picking a proxy instead of the visitor.
 - Structured logs use an allowlist of fields and omit exception messages to reduce accidental secret/PII leakage.
 - Unhandled errors return a plain 500 with no internals; exception type is logged without exception text.
-- Every runtime dependency pinned (top-level and transitive), pinned Python (`.python-version`),
-  CI that runs the tests and boots the server with Render's start command.
+- Every dependency locked to an exact version **and SHA-256 hash** for every platform
+  (`requirements.txt`, `requirements-dev.txt`); pip refuses any download whose hash
+  does not match, on Render, in CI and locally. Pinned Python (`.python-version`).
+- CI runs the tests three times, boots the server with Render's start command, audits
+  the locked packages for known vulnerabilities (`pip-audit`), and checks the lock installs
+  on Windows. Any known vulnerability in a locked package fails the build.
+- CodeQL scans the Python code and the workflow files on every pull request and weekly.
+- Dependabot opens weekly pull requests for Python packages and GitHub Actions.
+  Every GitHub Action is pinned to a full commit SHA.
+
+### Changing dependencies
+
+Dependabot's own lock update resolves for Linux only and drops Windows-only
+packages (CI's Windows install check then fails). Before merging one of its
+Python pull requests, regenerate the locks with the commands below on its branch.
+
+Edit `requirements.in` (or `requirements-dev.in`), then regenerate the locks:
+
+```bash
+uv pip compile --universal --python-version 3.13 --generate-hashes requirements.in -o requirements.txt
+uv pip compile --universal --python-version 3.13 --generate-hashes requirements-dev.in -o requirements-dev.txt
+```
 
 ## Run locally
 
 ```bash
-pip install -r requirements-dev.txt
+pip install --require-hashes -r requirements-dev.txt
 python -m pytest
 uvicorn main:app --reload
 ```
@@ -73,8 +165,24 @@ Recommended settings once merged:
 ## What comes next (not built)
 
 A self-improvement loop needs something real to measure. The planned order:
-1. Real agent runs behind `/deploy`.
+1. Real agent runs (the expert swarm above is the first).
 2. A fixed evaluation set that scores their output.
 3. Candidate changes (prompts and settings only, never code) kept only when they
    beat the current version on held-out evaluations **and** a human approves.
    Every version recorded, with one-step rollback and a kill switch.
+
+## Protecting main (owner's step)
+
+`governance/Install-BranchProtection.ps1` sets up a GitHub ruleset on `main`:
+changes only through a pull request whose required checks (`test`, `audit`,
+`install-check`, `Analyze (python)`) passed, no force-pushes, no deletion, no
+bypass. The checks must come from GitHub Actions itself, so a hand-posted
+commit status can't stand in for them, and unresolved review comments block a
+merge until they are resolved. Because merging to `main` deploys to
+Render, this stops anything from pushing straight to the live site. It needs
+no approving review, since GitHub won't let you approve your own pull request.
+Run it yourself, signed in to GitHub CLI as the repository admin:
+
+```powershell
+pwsh ./governance/Install-BranchProtection.ps1
+```
