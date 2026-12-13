@@ -52,13 +52,29 @@ An invalid value stops the app at startup instead of running with a guess.
   service and set `SWARMFORGE_TRUSTED_PROXY_HOPS` to match.
 - Structured logs use an allowlist of fields and omit exception messages to reduce accidental secret/PII leakage.
 - Unhandled errors return a plain 500 with no internals; exception type is logged without exception text.
-- Every runtime dependency pinned (top-level and transitive), pinned Python (`.python-version`),
-  CI that runs the tests and boots the server with Render's start command.
+- Every dependency locked to an exact version **and SHA-256 hash** for every platform
+  (`requirements.txt`, `requirements-dev.txt`); pip refuses any download whose hash
+  does not match, on Render, in CI and locally. Pinned Python (`.python-version`).
+- CI runs the tests three times, boots the server with Render's start command, audits
+  the locked packages for known vulnerabilities (`pip-audit`), checks the lock installs
+  on Windows, and on pull requests blocks new high-severity vulnerable dependencies.
+- CodeQL scans the Python code and the workflow files on every pull request and weekly.
+- Dependabot opens weekly pull requests for Python packages and GitHub Actions.
+  Every GitHub Action is pinned to a full commit SHA.
+
+### Changing dependencies
+
+Edit `requirements.in` (or `requirements-dev.in`), then regenerate the locks:
+
+```bash
+uv pip compile --universal --python-version 3.13 --generate-hashes requirements.in -o requirements.txt
+uv pip compile --universal --python-version 3.13 --generate-hashes requirements-dev.in -o requirements-dev.txt
+```
 
 ## Run locally
 
 ```bash
-pip install -r requirements-dev.txt
+pip install --require-hashes -r requirements-dev.txt
 python -m pytest
 uvicorn main:app --reload
 ```

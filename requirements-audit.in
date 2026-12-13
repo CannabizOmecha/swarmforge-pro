@@ -1,0 +1,5 @@
+# Tool used by CI to check the locked dependencies against known
+# vulnerabilities. Kept apart from the app and test environments.
+# Regenerate requirements-audit.txt with:
+#   uv pip compile --universal --python-version 3.13 --generate-hashes requirements-audit.in -o requirements-audit.txt
+pip-audit
