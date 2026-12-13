@@ -25,6 +25,7 @@ class AuditLog:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._last: str | None = None
+        self._verified: tuple[tuple[int, int], bool] | None = None  # ((size, mtime_ns), result)
 
     def _read_last_hash(self) -> str:
         if not self.path.exists():
@@ -54,7 +55,24 @@ class AuditLog:
             return body["hash"]
 
     def verify(self) -> bool:
-        """True when every record links to the one before it and none was altered."""
+        """True when every record links to the one before it and none was altered.
+
+        The answer is cached until the file changes, so a public status page
+        cannot be used to make the server re-hash a growing log on every request.
+        """
+        try:
+            st = self.path.stat()
+        except FileNotFoundError:
+            return True
+        key = (st.st_size, st.st_mtime_ns)
+        cached = self._verified
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        result = self._verify_file()
+        self._verified = (key, result)
+        return result
+
+    def _verify_file(self) -> bool:
         if not self.path.exists():
             return True
         prev = GENESIS

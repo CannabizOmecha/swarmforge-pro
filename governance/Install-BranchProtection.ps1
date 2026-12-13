@@ -13,13 +13,16 @@
   approving review, because GitHub never lets you approve your own pull request.
   With a review required and no bypass, nobody could merge at all.
 
+  Required review-thread resolution means unresolved bot review comments block a
+  merge until resolved.
+
   Merging to main deploys to Render, so this also stops any tool or session from
   pushing straight to the live site.
 
 .EXAMPLE
   pwsh ./governance/Install-BranchProtection.ps1
 .EXAMPLE
-  pwsh ./governance/Install-BranchProtection.ps1 -RequiredChecks test,audit,install-check,"Analyze (python)"
+  pwsh ./governance/Install-BranchProtection.ps1 -RequiredChecks test,audit
 #>
 
 [CmdletBinding()]
@@ -27,9 +30,11 @@ param(
     [string]$Owner = "CannabizOmecha",
     [string]$Repo = "swarmforge-pro",
     [string]$RulesetName = "Protect main",
-    # Job names that must pass before a merge. "test" exists today; add "audit",
-    # "install-check" and "Analyze (python)" once the supply-chain checks are on main.
-    [string[]]$RequiredChecks = @("test"),
+    # Job names that must pass before a merge: "test", "audit" and "install-check"
+    # from .github/workflows/ci.yml, and "Analyze (python)" from codeql.yml.
+    [string[]]$RequiredChecks = @("test", "audit", "install-check", "Analyze (python)"),
+    # App ID of GitHub Actions. Each required check must be reported by this app.
+    [int]$ChecksIntegrationId = 15368,
     [string[]]$Branches = @("main"),
     # 0 for a solo repository (see above). Raise it once someone else reviews.
     [ValidateRange(0, 6)][int]$RequiredApprovals = 0
@@ -58,6 +63,25 @@ function Invoke-GhJson {
     param([Parameter(Mandatory = $true)][string[]]$Arguments)
     $output = Invoke-GhOutput -Arguments $Arguments
     return ($output | ConvertFrom-Json)
+}
+
+# gh api --paginate --slurp prints one JSON array holding every page. Unroll the
+# pages (and any nesting PowerShell 5.1 or 7 leaves) into a flat list of items.
+function Expand-JsonPages {
+    param($InputObject)
+    foreach ($element in @($InputObject)) {
+        if ($element -is [System.Array]) {
+            Expand-JsonPages -InputObject $element
+        } else {
+            $element
+        }
+    }
+}
+
+function Invoke-GhPagedJson {
+    param([Parameter(Mandatory = $true)][string[]]$Arguments)
+    $pages = Invoke-GhJson -Arguments ($Arguments + @("--paginate", "--slurp"))
+    return @(Expand-JsonPages -InputObject $pages)
 }
 
 function Test-CommandExists {
@@ -97,7 +121,9 @@ function Get-BranchCheckNames {
 }
 
 function New-RulesetPayload {
-    $statusChecks = @($RequiredChecks | ForEach-Object { @{ context = $_ } })
+    # Bind each check to the GitHub Actions app, so a commit status posted by hand
+    # (anyone with write access can post one) cannot satisfy a required check.
+    $statusChecks = @($RequiredChecks | ForEach-Object { @{ context = $_; integration_id = $ChecksIntegrationId } })
 
     $rules = @(
         @{ type = "deletion" },
@@ -175,7 +201,7 @@ try {
     [System.IO.File]::WriteAllText($payloadPath, $payloadJson, [System.Text.UTF8Encoding]::new($false))
 
     try {
-        $rulesets = @(Invoke-GhJson -Arguments @("api", "repos/$Owner/$Repo/rulesets", "--paginate"))
+        $rulesets = @(Invoke-GhPagedJson -Arguments @("api", "repos/$Owner/$Repo/rulesets"))
         $existing = $rulesets | Where-Object { $_.name -eq $RulesetName } | Select-Object -First 1
 
         if ($null -ne $existing) {
@@ -217,7 +243,8 @@ try {
     }
 
     foreach ($branch in $Branches) {
-        $effectiveRules = @(Invoke-GhJson -Arguments @("api", "repos/$Owner/$Repo/rules/branches/$branch", "--paginate"))
+        $failuresBefore = $failures.Count
+        $effectiveRules = @(Invoke-GhPagedJson -Arguments @("api", "repos/$Owner/$Repo/rules/branches/$branch"))
         $types = @($effectiveRules | ForEach-Object { [string]$_.type })
 
         $requiredTypes = @("deletion", "non_fast_forward", "pull_request", "required_status_checks")
@@ -227,7 +254,7 @@ try {
             }
         }
 
-        if ($failures.Count -eq 0) {
+        if ($failures.Count -eq $failuresBefore) {
             Write-Host "PASS: $branch"
         } else {
             Write-Host "FAIL: $branch"

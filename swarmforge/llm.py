@@ -47,7 +47,7 @@ def strict_schema(schema: type[BaseModel]) -> dict:
             if node.get("type") == "object":
                 node["additionalProperties"] = False
                 node.setdefault("required", list(node.get("properties", {})))
-            for k in ("minimum", "maximum", "maxLength"):  # keep the API schema simple;
+            for k in ("minimum", "maximum", "maxLength", "maxItems"):  # keep the API schema simple;
                 node.pop(k, None)                           # pydantic re-validates below
             for v in node.values():
                 walk(v)
@@ -81,7 +81,7 @@ class ClaudeLLM:
         import anthropic  # lazy: the service runs without the SDK when the engine is off
 
         self._anthropic = anthropic
-        self.client = client or anthropic.Anthropic(max_retries=2, timeout=timeout_seconds)
+        self.client = client or anthropic.Anthropic(max_retries=0, timeout=timeout_seconds)
         self.model, self.effort, self.max_tokens = model, effort, max_tokens
         self.refusal_fallback = refusal_fallback
 
@@ -105,9 +105,14 @@ class ClaudeLLM:
         except a.RateLimitError as e:
             raise LLMError("rate limited by the model provider") from e
         except a.APIStatusError as e:
+            if e.status_code >= 500:
+                # The request may have been processed before the error: assume it was billed.
+                raise PossiblyBilledError(f"model provider returned HTTP {e.status_code}") from e
             raise LLMError(f"model provider returned HTTP {e.status_code}") from e
-        except a.APIConnectionError as e:
-            raise LLMError("could not reach the model provider") from e
+        except a.APIConnectionError as e:  # includes timeouts: the server may still finish and bill
+            raise PossiblyBilledError("could not reach the model provider") from e
+        except a.APIError as e:  # e.g. a response the SDK could not validate
+            raise PossiblyBilledError(f"unexpected model provider response ({type(e).__name__})") from e
 
         usage = _usage_from(resp)
         if resp.stop_reason == "refusal":
@@ -131,6 +136,11 @@ class UsageError(LLMError):
     def __init__(self, message: str, usage: Usage):
         super().__init__(message)
         self.usage = usage
+
+
+class PossiblyBilledError(LLMError):
+    """A failure after which nobody knows whether tokens were billed (timeouts,
+    dropped connections, 5xx). The spend cap charges the call's full reservation."""
 
 
 def _expert_name(system: str) -> str:

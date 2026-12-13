@@ -39,13 +39,12 @@ All errors share one shape:
 | `SWARMFORGE_MAX_BODY_BYTES` | `65536` | Larger bodies get 413 |
 | `SWARMFORGE_ALLOWED_ORIGINS` | empty | Comma list of https origins for browser calls from other sites |
 | `SWARMFORGE_ENABLE_DOCS` | unset | Unset: on except in production |
-
 | `SWARMFORGE_ENGINE` | `off` | `off`, `demo` (offline test model, no cost, output labelled demo) or `live` |
 | `SWARMFORGE_MODEL` | `claude-opus-5-5` | Model for live runs |
 | `SWARMFORGE_EFFORT` | `medium` | `low`, `medium`, `high`, `xhigh` or `max` |
 | `SWARMFORGE_MAX_TOKENS_PER_CALL` | `16000` | Token ceiling per model call, thinking included |
 | `SWARMFORGE_DAILY_SPEND_LIMIT_USD` | `5.0` | Daily cap on estimated model spend (UTC day) |
-| `SWARMFORGE_REFUSAL_FALLBACK` | `true` | Re-run a declined call on another model in the same request |
+| `SWARMFORGE_REFUSAL_FALLBACK` | `false` | Re-run a declined call on another model in the same request. When on, every call is reserved at the most expensive rate (about $11 per run), so raise the daily limit to match |
 | `SWARMFORGE_AUDIT_PATH` | `audit/log.jsonl` | Hash-chained audit log of runs and decisions |
 | `SWARMFORGE_SPEND_LEDGER_PATH` | `state/spend-ledger.json` | Live mode's record of today's spend; put it on a persistent disk if the host has one |
 | `SWARMFORGE_MAX_STORED_RUNS` | `100` | Oldest runs are dropped from memory past this |
@@ -69,7 +68,11 @@ Safety rails:
   full token allowance) is reserved against today's limit; the run is refused
   with 429 if it doesn't fit. Actual usage is charged after each call, and calls
   served by a fallback model, or by a model with no known price, are charged at
-  the most expensive current rate.
+  the most expensive current rate. With the refusal fallback on, every call is
+  reserved at that rate too. A call that times out, loses its connection or gets
+  a 5xx is charged its full reservation, since it may have been billed; the SDK
+  makes one attempt per call so one reservation covers one generation. Model
+  outputs are length-bounded so prompts stay within the reserved input size.
 - **The cap survives restarts, and fails closed.** In live mode the ledger is
   saved to `SWARMFORGE_SPEND_LEDGER_PATH` after every change (atomic replace,
   fsync, SHA-256 checksum). A reservation still open when the server stopped is
@@ -77,10 +80,23 @@ Safety rails:
   runs pause (503 `spend_ledger_unavailable`) until a person looks; a missing
   file is created only by **Set up spend ledger** on the dashboard (or
   `POST /engine/ledger`), and a damaged one is never overwritten.
-  Render's free plan wipes the disk on every restart, so there the ledger has
-  to be set up again after each restart before the next paid run. A Render
-  persistent disk (paid plans) avoids that. **Set a spend limit in the
-  Anthropic Console as well: it is the one cap this code cannot reset.**
+  A newly set-up ledger counts the rest of that UTC day as spent, because
+  nobody knows what was spent before the file went missing; paid runs start at
+  the next UTC midnight (6 PM US Central). So a restart can never buy a fresh
+  day's budget. Render's free plan wipes the disk on every restart and sleeps
+  after about 15 idle minutes, so live mode there will keep pausing; it needs a
+  Render persistent disk (paid plans) to run normally.
+  To recover from a damaged or unsaved ledger: restart the service; if it is
+  still damaged, delete the file and set the ledger up again.
+  One server process per ledger file (an exclusive lock enforces it on Linux).
+  **Set a spend limit in the Anthropic Console as well: it is the one cap this
+  code cannot reset.**
+- The approval gate relies on the model's own `reversible` flag. A goal can
+  talk the model into marking a plan reversible, so treat the gate as a
+  safety net for advice, not a guarantee. Nothing the swarm proposes is
+  ever carried out by this service.
+- `GET /engine` is public: it shows the mode, today's spend and limit, and
+  whether the audit chain is intact (checked only when the log changes).
 - Every model output is validated against a schema; failures are contained per
   expert and still charged.
 - Runs, results and human decisions go to a hash-chained audit log; `/engine`
@@ -154,8 +170,11 @@ A self-improvement loop needs something real to measure. The planned order:
 ## Protecting main (owner's step)
 
 `governance/Install-BranchProtection.ps1` sets up a GitHub ruleset on `main`:
-changes only through a pull request whose required checks passed, no
-force-pushes, no deletion, no bypass. Because merging to `main` deploys to
+changes only through a pull request whose required checks (`test`, `audit`,
+`install-check`, `Analyze (python)`) passed, no force-pushes, no deletion, no
+bypass. The checks must come from GitHub Actions itself, so a hand-posted
+commit status can't stand in for them, and unresolved review comments block a
+merge until they are resolved. Because merging to `main` deploys to
 Render, this stops anything from pushing straight to the live site. It needs
 no approving review, since GitHub won't let you approve your own pull request.
 Run it yourself, signed in to GitHub CLI as the repository admin:

@@ -5,8 +5,12 @@ How the cap works:
   its full token allowance) is reserved. The run is refused if that reservation
   does not fit in what is left of today's limit (UTC day).
 - After each call, the actual token usage is charged and the reservation shrinks.
-- Only one run is in flight at a time, so actual spend can exceed the limit by
-  at most one call's server-side fallback re-run.
+- Each call is reserved at the higher of the model's price and the most
+  expensive current price when the refusal fallback is on, since any call may
+  be served by the fallback model. Model outputs are length-bounded so prompts
+  stay near the reserved input size.
+- A call that fails in a way that may still have been billed (timeout, dropped
+  connection, 5xx, unexpected response) is charged its full reservation.
 
 Surviving restarts (live mode):
 - The ledger is written to a file after every change (atomic replace, fsync,
@@ -17,10 +21,11 @@ Surviving restarts (live mode):
   cannot be written, no new run starts until a person looks at it. A missing
   file is created only by an explicit initialise step (POST /engine/ledger with
   the API key), never silently. On a host whose disk is wiped on restart
-  (Render's free plan), that means each restart needs the owner to initialise
-  again before the next paid run: a person stays in the loop instead of the
-  cap quietly resetting.
-- One process per ledger file. Render runs one (WEB_CONCURRENCY=1).
+  (Render's free plan), the spend since the last save is unknown, so setting
+  the ledger up again counts the rest of that UTC day as already spent: paid
+  runs resume at the next UTC midnight. A restart can never buy a fresh $5.
+- One process per ledger file, enforced with an exclusive file lock where the
+  platform supports it (Linux, macOS).
 
 Set a spend limit in the Anthropic Console as well: it is the only cap this
 code cannot reset.
@@ -32,6 +37,11 @@ import json
 import os
 import tempfile
 import threading
+
+try:  # exclusive lock so two processes never share one ledger file
+    import fcntl
+except ImportError:  # Windows: no fcntl; run one process per ledger file
+    fcntl = None
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -80,6 +90,17 @@ class LedgerExists(RuntimeError):
     pass
 
 
+class LedgerNotUsed(RuntimeError):
+    pass
+
+
+LEDGER_EXISTS_HELP = (
+    "A spend ledger already exists and was not changed. If paid runs are paused because it "
+    "is damaged or could not be saved, restart the service; if it is still damaged after a "
+    "restart, delete the file and set the ledger up again (the rest of that day then counts "
+    "as spent).")
+
+
 class LedgerStoreError(RuntimeError):
     pass
 
@@ -96,6 +117,26 @@ class FileLedgerStore:
 
     def __init__(self, path: str | os.PathLike):
         self.path = Path(path)
+        self._lock_fd: int | None = None
+
+    def acquire_process_lock(self) -> bool:
+        """Hold an exclusive lock for this process's lifetime. False if another process has it."""
+        if fcntl is None or self._lock_fd is not None:
+            return True
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(f"{self.path}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            return False
+        self._lock_fd = fd
+        return True
+
+    def release_process_lock(self) -> None:
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)  # closing the descriptor drops the flock
+            self._lock_fd = None
 
     def exists(self) -> bool:
         return self.path.exists()
@@ -168,9 +209,20 @@ class SpendLedger:
     store: FileLedgerStore | None = None
     problem: str | None = None  # why the persisted ledger cannot be used, if it cannot
     recovered_usd: float = 0.0  # open reservations folded into spend at start-up
+    # Price every reserved call as if the (dearer) fallback model might serve it.
+    assume_fallback: bool = False
 
     def __post_init__(self) -> None:
         if self.store is None:
+            return
+        try:
+            locked = self.store.acquire_process_lock()
+        except OSError as e:
+            self.problem = self._problem_text(e)
+            return
+        if not locked:
+            self.problem = ("Paid runs are paused because another process is using the same "
+                            "spend ledger file. Run one server process per ledger.")
             return
         if not self.store.exists():
             self.problem = ("The spend ledger has not been set up on this server yet. "
@@ -178,15 +230,21 @@ class SpendLedger:
             return
         try:
             self._load(self.store.read())
-            if self._reserved > 0:
-                # The process stopped mid-run: assume the reserved money was spent.
-                self.recovered_usd = self._reserved
-                self._spent += self._reserved
-                self._reserved = 0.0
+            recovered, self._reserved = self._reserved, 0.0
             self._roll()
+            if recovered > 0:
+                # The process stopped mid-run: assume the reserved money was spent,
+                # and count it today even if the saved day has since ended.
+                self.recovered_usd = recovered
+                self._spent += recovered
             self.store.write(self._dump())
         except (LedgerStoreError, OSError) as e:
             self.problem = self._problem_text(e)
+
+    def close(self) -> None:
+        """Release the ledger file for another process (tests, clean shutdown)."""
+        if self.store is not None:
+            self.store.release_process_lock()
 
     # ---- persistence --------------------------------------------------------
     @staticmethod
@@ -219,14 +277,26 @@ class SpendLedger:
             raise LedgerUnavailable(self.problem)
 
     def initialise(self) -> None:
-        """Create the ledger file. Refuses if one is already there."""
+        """Create the ledger file. Never replaces an existing one.
+
+        If this process was already keeping a ledger (the file vanished while it
+        ran), the file is rewritten from what is in memory. Otherwise nobody knows
+        what was spent earlier today, so today is counted as fully spent and paid
+        runs resume at the next UTC midnight.
+        """
         if self.store is None:
-            return
+            raise LedgerNotUsed("Only live mode keeps a spend ledger on disk; nothing to set up.")
         with self._lock:
             if self.store.exists():
-                raise LedgerExists("A spend ledger already exists; it was not changed.")
+                raise LedgerExists(LEDGER_EXISTS_HELP)
+            if self.problem is not None and "another process" in self.problem:
+                raise LedgerExists(self.problem)
             self.store.path.parent.mkdir(parents=True, exist_ok=True)
-            self._day, self._spent, self._reserved, self._runs = self._today(), 0.0, 0.0, 0
+            if self.problem is None and self._day:
+                self._roll()  # keep what this process already counted
+            else:
+                self._day, self._reserved, self._runs = self._today(), 0.0, 0
+                self._spent = self.daily_limit_usd
             self.store.write(self._dump())
             self.problem = None
 
@@ -240,6 +310,8 @@ class SpendLedger:
 
     def per_call_reservation(self) -> float:
         inp, out = price_for(self.model)
+        if self.assume_fallback:
+            inp, out = max(inp, CONSERVATIVE_PRICE[0]), max(out, CONSERVATIVE_PRICE[1])
         return (RESERVED_INPUT_TOKENS * inp + self.max_tokens_per_call * out) / 1_000_000
 
     def reserve(self, calls: int) -> float:
@@ -264,7 +336,9 @@ class SpendLedger:
             return amount
 
     def charge(self, usage: Usage, reservation_share: float) -> float:
-        cost = cost_of(usage)
+        return self.charge_usd(cost_of(usage), reservation_share)
+
+    def charge_usd(self, cost: float, reservation_share: float) -> float:
         with self._lock:
             self._roll()
             self._spent += cost

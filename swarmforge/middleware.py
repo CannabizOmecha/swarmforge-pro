@@ -247,7 +247,7 @@ class GuardMiddleware:
                     "status": status_holder["status"],
                     "duration_ms": round((time.perf_counter() - started) * 1000, 2),
                     "client_bucket": bucket_id(rate_key),
-                    "peer_bucket": bucket_id(str(peer[0])) if peer else None,
+                    "peer_bucket": bucket_id(client_key({"client": peer})) if peer else None,
                     "forwarded_hops": forwarded_hop_count(scope),
                 },
             )

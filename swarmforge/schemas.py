@@ -7,32 +7,37 @@ from __future__ import annotations
 from enum import Enum
 from typing import Literal
 
+from typing import Annotated
+
 from pydantic import BaseModel, Field
+
+# Bounded text keeps every prompt near the input size the spend cap reserves.
+Line = Annotated[str, Field(max_length=500)]
 
 
 class Proposal(BaseModel):
     title: str = Field(max_length=200)
-    rationale: str
-    first_principles: list[str] = Field(description="Irreducible facts/constraints the proposal rests on")
-    steps: list[str]
-    risks: list[str]
+    rationale: str = Field(max_length=2_000)
+    first_principles: list[Line] = Field(max_length=10, description="Irreducible facts/constraints the proposal rests on")
+    steps: list[Line] = Field(max_length=12)
+    risks: list[Line] = Field(max_length=10)
     reversible: bool = Field(description="False if any step cannot be cheaply undone")
     confidence: float = Field(ge=0.0, le=1.0)
 
 
 class Critique(BaseModel):
-    fatal_flaws: list[str]
-    weaknesses: list[str]
-    hidden_assumptions: list[str]
+    fatal_flaws: list[Line] = Field(max_length=10)
+    weaknesses: list[Line] = Field(max_length=10)
+    hidden_assumptions: list[Line] = Field(max_length=10)
     score: int = Field(ge=0, le=10, description="0 = unusable, 10 = robust")
 
 
 class Verdict(BaseModel):
     chosen_index: int = Field(ge=0)
-    why: str
-    next_step: str = Field(description="One concrete, verifiable action")
-    success_metric: str
-    dissent: str = Field(description="Strongest argument against the choice")
+    why: str = Field(max_length=2_000)
+    next_step: str = Field(max_length=1_000, description="One concrete, verifiable action")
+    success_metric: str = Field(max_length=1_000)
+    dissent: str = Field(max_length=2_000, description="Strongest argument against the choice")
 
 
 class RunStatus(str, Enum):
