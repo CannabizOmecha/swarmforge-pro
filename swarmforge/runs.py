@@ -13,7 +13,7 @@ import uuid
 from collections import OrderedDict
 
 from .audit import AuditLog
-from .budget import BudgetExceeded, FileLedgerStore, LedgerExists, SpendLedger
+from .budget import BudgetExceeded, FileLedgerStore, SpendLedger
 from .config import Settings
 from .llm import LLM, ClaudeLLM, FakeLLM
 from .schemas import RunResult, RunStatus
@@ -54,6 +54,7 @@ class RunManager:
             model=settings.model,
             max_tokens_per_call=settings.max_tokens_per_call,
             store=FileLedgerStore(settings.spend_ledger_path) if self.mode == "live" else None,
+            assume_fallback=settings.refusal_fallback,
         )
         self.swarm: Swarm | None = None
         self._runs: OrderedDict[str, RunResult] = OrderedDict()
@@ -100,10 +101,10 @@ class RunManager:
 
     def initialise_ledger(self) -> dict[str, object]:
         """Create the on-disk spend ledger (live mode). Refuses to overwrite one."""
-        if self.ledger.store is None:
-            raise LedgerExists("Only live mode keeps a spend ledger on disk; nothing to set up.")
         with self._lock:
-            self.ledger.initialise()
+            if self._active is not None:
+                raise EngineBusy("A run is in progress. Set up the ledger when it has finished.")
+            self.ledger.initialise()  # LedgerNotUsed outside live mode, LedgerExists if present
         logger.info("spend ledger initialised", extra={"setting": "spend_ledger_path"})
         return self.ledger.snapshot()
 
@@ -124,7 +125,17 @@ class RunManager:
             self._active = run_id
         self.swarm.take_charged_calls()
         thread = threading.Thread(target=self._execute, args=(run_id, goal, reserved), daemon=True)
-        thread.start()
+        try:
+            thread.start()
+        except RuntimeError:
+            # Could not start the worker: free the reservation and the run slot.
+            self.ledger.release(reserved)
+            failed = placeholder.model_copy(update={
+                "status": RunStatus.failed, "error": "The server could not start the run."})
+            with self._lock:
+                self._store(failed)
+                self._active = None
+            return failed
         return placeholder
 
     def _execute(self, run_id: str, goal: str, reserved: float) -> None:
@@ -167,9 +178,10 @@ class RunManager:
                 "status": RunStatus.approved if approve else RunStatus.rejected,
                 "decided_by": "human",
             })
+            # Record the decision in the audit log before it takes effect.
+            if self.swarm is not None:
+                self.swarm.audit.append("human_decision", {"id": run_id, "approve": approve, "note": note})
             self._runs[run_id] = res
-        if self.swarm is not None:
-            self.swarm.audit.append("human_decision", {"id": run_id, "approve": approve, "note": note})
         return res
 
     def wait_idle(self, timeout: float = 10.0) -> bool:

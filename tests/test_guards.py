@@ -242,3 +242,11 @@ def test_access_log_shows_rate_limit_buckets_without_ip_addresses():
     rendered = " ".join(_json.dumps(x) for x in lines)
     assert "203.0.113" not in rendered and "198.51.100" not in rendered
     assert forwarded_hop_count({"headers": [(b"x-forwarded-for", b" , ")]}) == 0
+
+
+def test_peer_bucket_matches_client_bucket_without_a_proxy():
+    from swarmforge.middleware import bucket_id
+
+    for peer in ("203.0.113.7", "2001:db8:1:2::1", "::ffff:203.0.113.7"):
+        assert bucket_id(client_key({"client": (peer, 1)})) == bucket_id(
+            client_key({"headers": [], "client": (peer, 1)}))

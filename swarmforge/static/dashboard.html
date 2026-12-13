@@ -37,6 +37,13 @@
       <textarea id="goal" rows="3" maxlength="4000" placeholder="What should the swarm plan for?"></textarea>
       <button id="startRun" type="button">Start run</button>
       <pre id="runResult" hidden></pre>
+      <div id="decision" hidden>
+        <p class="sub">This plan includes a step that can't be undone, so it waits for you. Nothing is carried out either way; your choice is recorded in the audit log.</p>
+        <label for="note">Note (optional)</label>
+        <input id="note" type="text" maxlength="500" autocomplete="off">
+        <button id="approve" type="button">Approve plan</button>
+        <button id="reject" type="button">Reject plan</button>
+      </div>
     </section>
 
     <section>
@@ -51,7 +58,8 @@
 
     <section>
       <h2>Run agents</h2>
-      <button id="deploy" type="button">Run (dry run)</button>
+      <p class="sub">The deploy agents are not built yet, so this always answers "not implemented" (HTTP 501). That is expected.</p>
+      <button id="deploy" type="button">Try it (not built yet)</button>
       <pre id="deployResult" hidden></pre>
     </section>
   </main>

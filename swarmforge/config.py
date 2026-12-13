@@ -59,8 +59,10 @@ class Settings(BaseModel):
     max_tokens_per_call: int = Field(default=16_000, ge=2_048, le=64_000)
     # Hard daily ceiling, in US dollars, on estimated model spend (UTC day).
     daily_spend_limit_usd: float = Field(default=5.0, ge=0.0, le=1_000.0)
-    # Re-run a declined call on another model inside the same request.
-    refusal_fallback: bool = True
+    # Re-run a declined call on another model inside the same request. Off by
+    # default: any call may then be served at an unknown (dearer) price, so the
+    # cap reserves every call at the most expensive rate, about $11 per run.
+    refusal_fallback: bool = False
     audit_path: str = Field(default="audit/log.jsonl", min_length=1, max_length=255)
     # Where live mode keeps today's spend so a restart does not reset the cap.
     # Point it at a persistent disk where the host has one.

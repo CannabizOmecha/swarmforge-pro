@@ -28,7 +28,7 @@ from .config import Settings, load_settings, unknown_settings
 from .logs import configure_logging
 from .middleware import GuardMiddleware
 from .ratelimit import TokenBucketLimiter
-from .budget import LedgerExists, LedgerUnavailable
+from .budget import LedgerExists, LedgerNotUsed, LedgerUnavailable
 from .runs import (BudgetExceeded, DecisionConflict, EngineBusy, EngineUnavailable, RunManager,
                    RunNotFound)
 from .schemas import RunResult
@@ -201,6 +201,10 @@ def create_app(settings: Settings | None = None, engine: RunManager | None = Non
             return engine.initialise_ledger()
         except LedgerExists as e:
             raise ApiError(409, "ledger_exists", str(e))
+        except LedgerNotUsed as e:
+            raise ApiError(409, "ledger_not_used", str(e))
+        except EngineBusy as e:
+            raise ApiError(409, "engine_busy", str(e))
         except OSError as e:
             raise ApiError(503, "spend_ledger_unavailable",
                            f"The spend ledger could not be created ({type(e).__name__}).")

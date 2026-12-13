@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .audit import AuditLog
 from .budget import SpendLedger
-from .llm import LLM, LLMError, Usage, UsageError
+from .llm import LLM, LLMError, PossiblyBilledError, Usage, UsageError
 from .schemas import Critique, Expert, Proposal, ProposalRecord, RunResult, RunStatus, Verdict
 
 DEFAULT_EXPERTS: list[Expert] = [
@@ -66,6 +66,13 @@ class Swarm:
         if self.ledger is not None:
             self.ledger.charge(usage, self._per_call)
 
+    def _charge_worst_case(self) -> None:
+        """Settle a slot at its full reservation: the call may have been billed."""
+        with self._charge_lock:
+            self._charged += 1
+        if self.ledger is not None:
+            self.ledger.charge_usd(self._per_call, self._per_call)
+
     def take_charged_calls(self) -> int:
         """Number of call slots settled since the last check (used to release leftovers)."""
         with self._charge_lock:
@@ -78,8 +85,15 @@ class Swarm:
         except UsageError as e:
             self._charge(e.usage)
             raise
+        except PossiblyBilledError:
+            self._charge_worst_case()
+            raise
         except LLMError:
             self._charge(Usage())
+            raise
+        except Exception:
+            # Unknown failure inside the model call: fail closed on spend.
+            self._charge_worst_case()
             raise
         self._charge(usage)
         return result
