@@ -3,11 +3,11 @@
 #   uv pip compile --universal --python-version 3.13 --generate-hashes requirements.in -o requirements.txt
 # Render, CI and local installs all run `pip install -r requirements.txt`; pip
 # refuses any file whose hash is not listed.
-fastapi==0.168.0
-uvicorn[standard]==0.56.0
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
 pydantic==2.14.4
 starlette==1.10.0
 # Claude API client for the expert swarm engine (only used in live mode).
-anthropic==2.20.0
+anthropic==2.22.0
 # Client for the optional key-value spend ledger (SWARMFORGE_SPEND_LEDGER_URL).
-redis==8.2.0
+redis==8.2.1
