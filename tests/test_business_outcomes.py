@@ -78,7 +78,7 @@ def test_timezone_naive_timestamps_are_rejected():
 
 
 def test_invalid_stage_transition_is_rejected():
-    with pytest.raises(ValueError, match="won sales must have a qualified inquiry"):
+    with pytest.raises(ValueError, match="sale outcomes require a qualified inquiry"):
         record(sale_outcome=SaleOutcome.WON, won_at=T0 + timedelta(hours=1))
 
 
@@ -93,3 +93,13 @@ def test_unknown_observations_do_not_become_zero_rates():
     assert report.qualification_rate is None
     assert report.close_rate_of_qualified is None
     assert report.net_cash_collected == Decimal("0")
+
+
+def test_string_values_cannot_bypass_explicit_outcome_enum():
+    with pytest.raises(ValueError, match="must be a ResponseOutcome"):
+        record(response_outcome="responded", first_response_at=T0 + timedelta(seconds=1))
+
+
+def test_appointment_outcomes_require_qualification():
+    with pytest.raises(ValueError, match="appointment outcomes require a qualified inquiry"):
+        record(appointment_outcome=AppointmentOutcome.NOT_BOOKED)
