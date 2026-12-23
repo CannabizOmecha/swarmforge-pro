@@ -16,7 +16,8 @@ T0 = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
 
 
 def record(inquiry_id="a", **kwargs):
-    return InquiryOutcome(inquiry_id=inquiry_id, source="website", inquiry_at=T0, **kwargs)
+    kwargs.setdefault("inquiry_at", T0)
+    return InquiryOutcome(inquiry_id=inquiry_id, source="website", **kwargs)
 
 
 def test_unknown_stages_are_excluded_from_denominators_and_reported():
