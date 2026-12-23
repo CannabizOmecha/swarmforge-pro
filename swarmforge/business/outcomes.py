@@ -67,6 +67,15 @@ class InquiryOutcome:
     def __post_init__(self) -> None:
         if not self.inquiry_id.strip() or not self.source.strip():
             raise ValueError("inquiry_id and source are required")
+        enum_fields = (
+            ("response_outcome", self.response_outcome, ResponseOutcome),
+            ("qualification_outcome", self.qualification_outcome, QualificationOutcome),
+            ("appointment_outcome", self.appointment_outcome, AppointmentOutcome),
+            ("sale_outcome", self.sale_outcome, SaleOutcome),
+        )
+        for name, value, expected_type in enum_fields:
+            if not isinstance(value, expected_type):
+                raise ValueError(f"{name} must be a {expected_type.__name__}")
         timestamps = {
             "inquiry_at": self.inquiry_at,
             "first_response_at": self.first_response_at,
@@ -95,8 +104,10 @@ class InquiryOutcome:
         ordered = [value for value in timestamps.values() if value is not None]
         if any(later < earlier for earlier, later in zip(ordered, ordered[1:])):
             raise ValueError("journey timestamps must be chronological")
-        if self.sale_outcome == SaleOutcome.WON and self.qualification_outcome != QualificationOutcome.QUALIFIED:
-            raise ValueError("won sales must have a qualified inquiry")
+        if self.appointment_outcome != AppointmentOutcome.UNKNOWN and self.qualification_outcome != QualificationOutcome.QUALIFIED:
+            raise ValueError("appointment outcomes require a qualified inquiry")
+        if self.sale_outcome != SaleOutcome.UNKNOWN and self.qualification_outcome != QualificationOutcome.QUALIFIED:
+            raise ValueError("sale outcomes require a qualified inquiry")
         if not isinstance(self.cash_collected, Decimal) or not isinstance(self.refunds, Decimal):
             raise ValueError("cash_collected and refunds must be Decimal values")
         if not self.cash_collected.is_finite() or not self.refunds.is_finite():
